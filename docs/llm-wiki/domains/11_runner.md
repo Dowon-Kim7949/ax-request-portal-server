@@ -2,11 +2,11 @@
 title: Runner
 tags:
   - llm-wiki
-  - verified
-status: verified
+  - needs-review
+status: needs_review
 doc_type: domain
 project: ax-request-portal-server
-last_updated: 2026-11-27
+last_updated: 2026-12-11
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -97,7 +97,7 @@ Running report and work jobs with Claude Code on a clone of the project's GitHub
 
 ## Open Questions
 
-- Not yet run against real GitHub and Claude.
+- Run against the real Claude API and GitHub from a local Compose stack (2026-11-24 ~ 26): reports, and work runs that pushed `ax/request-<id>` and opened a pull request into the repository's default branch; later runs added commits to the same pull request. Working from a project branch other than the default (`repository.branch`) has run only against the tests' local repository (`a_project_branch_is_read_worked_from_and_receives_the_pull_request`).
 - The server trusts the runner's `verified` flags; whoever holds the runner token is inside the trust boundary.
 
 ## Review Notes
