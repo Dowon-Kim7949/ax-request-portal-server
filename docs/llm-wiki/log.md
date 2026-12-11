@@ -6,7 +6,7 @@ tags:
 status: needs_review
 doc_type: change_log
 project: ax-request-portal-server
-last_updated: 2026-11-26
+last_updated: 2026-12-11
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -23,6 +23,20 @@ contains_sensitive_info: false
 # LLM-WIKI Change Log
 
 This is an append-only change log. Do not edit existing entries; add new changes at the top.
+
+## 2026-12-11 - One record of the real runs
+
+- status: needs_review
+- actor: claude-code
+- scope: docs
+- changed:
+  - docs/llm-wiki/domains/09_ai_jobs.md, docs/llm-wiki/domains/11_runner.md: the open questions no longer say a work run has not run against real GitHub and Claude; they record the 2026-11-24 ~ 26 runs from a local Compose stack (reports, a work run that pushed its branch and opened a pull request, later runs on the same pull request) and that a non-default project branch has run only in the tests
+  - docs/llm-wiki/project-profile.md: the real runs (from a local Compose stack) and the deployment to an internal test host are told apart
+- evidence:
+  - crates/api/tests/runner.rs (`a_project_branch_is_read_worked_from_and_receives_the_pull_request`); the runs' pull request and usage ledger belong to the deployment that made them, outside this repository
+- caveats:
+  - The edited documents are back to needs_review.
+  - The 2026-11-23 entry saying nothing had run against the real Claude API or GitHub stays as written; this log is append-only.
 
 ## 2026-11-27 - A project's branch: stored, listed, cloned
 

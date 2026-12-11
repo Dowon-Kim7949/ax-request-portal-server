@@ -6,7 +6,7 @@ tags:
 status: verified
 doc_type: domain
 project: ax-request-portal-server
-last_updated: 2026-11-26
+last_updated: 2026-12-11
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -53,7 +53,7 @@ related:
   - docs/llm-wiki/domains/11_runner.md
 visibility: public
 contains_sensitive_info: false
-reviewed_at: 2026-11-26
+reviewed_at: 2026-12-11
 reviewed_by: Kim Dowon
 ---
 
@@ -109,7 +109,7 @@ Used for runner answers, so a model cannot claim more than its evidence:
 
 ## Open Questions
 
-- The Claude provider and a runner report have been run against the real API and GitHub (2026-11-24); a runner work run (pushing a branch and opening a pull request) has not yet. Tests use local fakes.
+- The Claude provider, runner reports and runner work runs have been run against the real Claude API and GitHub from a local Compose stack (2026-11-24 ~ 26): a work run pushed its `ax/request-<id>` branch and opened a pull request, and later runs added commits to the same branch and pull request ([Runner](11_runner.md)). Tests still use local fakes.
 
 ## Review Notes
 

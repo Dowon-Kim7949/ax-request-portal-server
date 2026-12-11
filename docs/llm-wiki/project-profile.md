@@ -6,7 +6,7 @@ tags:
 status: verified
 doc_type: project_profile
 project: ax-request-portal-server
-last_updated: 2026-11-26
+last_updated: 2026-12-11
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -23,7 +23,7 @@ related:
   - docs/llm-wiki/OPERATIONS.md
 visibility: public
 contains_sensitive_info: false
-reviewed_at: 2026-11-26
+reviewed_at: 2026-12-11
 reviewed_by: Kim Dowon
 ---
 
@@ -60,7 +60,7 @@ See [Operations](OPERATIONS.md) for settings, images and CI.
 
 ## Open Questions
 
-- Deployed with Compose on an internal test host and run against the real Claude API and GitHub, reports and pull requests included (2026-11-26). The trial's keys and tokens expire; whether they are renewed is still open.
+- Run against the real Claude API and GitHub from a local Compose stack, reports and pull requests included (2026-11-24 ~ 26; [Runner](domains/11_runner.md)), and deployed with Compose on an internal test host (2026-11-26). The trial's keys and tokens expire; whether they are renewed is still open.
 
 ## Review Notes
 
