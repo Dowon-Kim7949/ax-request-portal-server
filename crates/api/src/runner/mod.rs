@@ -13,13 +13,18 @@
 //!   before the agent spends anything, lets the agent edit and test, commits
 //!   what it changed, pushes the branch and opens (or reuses) the pull
 //!   request into the project's branch. The agent holds no git credentials;
-//!   the runner pushes. Nothing merges: a person does, and the token should
-//!   not even allow it. A wiki page the agent edited is never left marked
-//!   `verified`: it goes back to `needs_review`.
+//!   the runner pushes. Nothing merges: the portal's server does, once the
+//!   requester confirms, and the runner's token should not even allow it. A
+//!   wiki page the agent edited is never left marked `verified`: it goes back
+//!   to `needs_review`.
 //! - A work run that changed no file commits nothing. When a pull request from
 //!   an earlier run is open, the run checked it: it keeps that pull request's
 //!   link and succeeds if the tests ran and pass (`tests_failed` if they
 //!   fail); otherwise, it delivered nothing and is an `error` (`Unchanged`).
+//! - Then the run waits for the repository's CI on the pull request's head,
+//!   preview deployment included, and only then hands over to the developer:
+//!   a failing check makes it `tests_failed`, and its summary says what CI
+//!   said (`ci`). It waits in the `opening_mr` phase.
 //! - A token that is refused (signed out, no right to push, no access to the
 //!   repository) fails the job for good: trying again would only run the
 //!   agent again for nothing (`git::refused`).
@@ -29,6 +34,7 @@
 //! cost. One job at a time; run more runners for more.
 
 pub mod agent;
+pub mod ci;
 pub mod git;
 pub mod github;
 
@@ -38,6 +44,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use self::agent::{Mode, Run};
+use self::ci::{Ci, Timing};
 use self::git::{Git, Repo};
 use self::github::GitHub;
 use crate::config::RunnerConfig;
@@ -221,6 +228,15 @@ impl Runner {
         }
     }
 
+    /// Waits for the CI on `sha`, the pull request's head (`ci`).
+    async fn ci(&self, job: &Claimed, github: &GitHub<'_>, repo: &Repo, sha: &str) -> Ci {
+        let timing =
+            Timing { timeout: self.config.ci_timeout, grace: self.config.ci_grace, every: self.config.ci_every };
+        let ci = ci::wait(timing, || github.checks(repo, sha)).await;
+        tracing::info!(job = job.id, sha, ci = ?ci, "the pull request's CI");
+        ci
+    }
+
     /// The project's repository, cloned into `dir/repo` at the project's
     /// branch (`repository.branch`), or the default branch when it names
     /// none; that branch is the base a work run's pull request goes into.
@@ -354,9 +370,14 @@ impl Runner {
             let tests_ran =
                 ["existingTotal", "criteriaTotal"].iter().any(|k| answer["tests"][k].as_u64().is_some_and(|n| n > 0));
             let unchanged = Unchanged::of(answer["outcome"].as_str().unwrap_or("error"), tests_ran, open.is_some());
-            answer["outcome"] = json!(unchanged.outcome());
-            let summary = answer["summary"].as_str().unwrap_or_default();
-            answer["summary"] = json!(format!("{} {summary}", unchanged.note(&job.lang)).trim().to_owned());
+            let head = open.as_ref().and_then(|pr| pr["headSha"].as_str());
+            let ci = match head {
+                Some(sha) if unchanged != Unchanged::Nothing => self.ci(job, &github, &repo, sha).await,
+                _ => Ci::Off,
+            };
+            answer["outcome"] = json!(ci.outcome(unchanged.outcome()));
+            let notes = [Some(unchanged.note(&job.lang).to_owned()), ci.note(&job.lang)];
+            answer["summary"] = json!(lead(&notes, answer["summary"].as_str().unwrap_or_default()));
             if let Some(pr) = open {
                 answer["mergeRequest"] = pr;
             }
@@ -386,10 +407,11 @@ impl Runner {
         .await
         .map_err(after)?;
         git.run(&clone, &["push", "origin", &format!("HEAD:refs/heads/{branch}")]).await.map_err(after)?;
+        let head = git.run(&clone, &["rev-parse", "HEAD"]).await.map_err(after)?;
         let changed = git.run(&clone, &["diff", "--name-only", "HEAD^", "HEAD"]).await.map_err(after)?;
         let docs: Vec<&str> = changed.lines().filter(|f| f.starts_with(&format!("{wiki}/"))).collect();
 
-        let summary = answer["summary"].as_str().unwrap_or_default();
+        let summary = answer["summary"].as_str().unwrap_or_default().to_owned();
         let body = format!(
             "Request #{id}: {title}\n\n{summary}\n\nOpened by the AX Request Portal's AI. The developer tests it on its preview, \
              and the requester's confirmation merges it (the portal's server does, never the AI); wiki edits wait \
@@ -399,6 +421,12 @@ impl Runner {
             github.pull_request(&repo, &branch, &base, &format!("[AX #{id}] {title}"), &body).await.map_err(after)?;
         answer["mergeRequest"] = pr;
         answer["wikiDocs"] = json!(docs);
+
+        // The developer tests on the preview CI deploys: hand over once CI is done.
+        let delivered = answer["outcome"].as_str().unwrap_or("error").to_owned();
+        let ci = if delivered == "error" { Ci::Off } else { self.ci(job, &github, &repo, &head).await };
+        answer["outcome"] = json!(ci.outcome(&delivered));
+        answer["summary"] = json!(lead(&[ci.note(&job.lang)], &summary));
         Ok((answer, spend))
     }
 }
@@ -446,6 +474,13 @@ impl Unchanged {
             Self::Nothing => "에이전트가 바꾼 파일이 없습니다.",
         }
     }
+}
+
+/// The run's summary after the runner's own notes.
+fn lead(notes: &[Option<String>], summary: &str) -> String {
+    let mut parts: Vec<&str> = notes.iter().flatten().map(String::as_str).collect();
+    parts.push(summary.trim());
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// A path inside the repository, as given relative to its root; `None` for

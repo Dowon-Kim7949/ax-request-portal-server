@@ -292,6 +292,7 @@ fn parse_duration(value: &str) -> Option<Duration> {
 /// | `AX_ANTHROPIC_API_KEY` (and `_REPORT`, `_WORK`) | required | Claude keys, as on the server |
 /// | `AX_RUNNER_WORKDIR` | temp dir | Where repositories are cloned, one directory per job |
 /// | `AX_RUNNER_TIMEOUT` | `30m` | How long one agent run may take |
+/// | `AX_RUNNER_CI_TIMEOUT` | `30m` | How long a work run waits for its pull request's CI; `0` does not wait |
 /// | `AX_CLAUDE_BIN` | `claude` | The Claude Code command |
 #[derive(Debug, Clone)]
 pub struct RunnerConfig {
@@ -302,6 +303,12 @@ pub struct RunnerConfig {
     pub anthropic: TaskKeys,
     pub workdir: PathBuf,
     pub timeout: Duration,
+    /// How long a work run waits for the CI on the commit it pushed (zero:
+    /// not at all), how long a commit with no check is given before it
+    /// counts as having no CI, and how often to ask (`runner::ci`).
+    pub ci_timeout: Duration,
+    pub ci_grace: Duration,
+    pub ci_every: Duration,
     pub claude: String,
     /// Extra `git -c` settings for every git command (tests point GitHub at
     /// a local repository with `url.<path>.insteadOf`).
@@ -349,6 +356,13 @@ impl RunnerConfig {
                 ConfigError(format!("AX_RUNNER_TIMEOUT must be a duration such as 30m, got {value:?}"))
             })?,
         };
+        let ci_timeout = match non_empty("AX_RUNNER_CI_TIMEOUT").as_deref() {
+            None => Duration::from_secs(30 * MINUTE),
+            Some("0" | "off") => Duration::ZERO,
+            Some(value) => parse_duration(value).ok_or_else(|| {
+                ConfigError(format!("AX_RUNNER_CI_TIMEOUT must be a duration such as 30m, or 0, got {value:?}"))
+            })?,
+        };
         Ok(Self {
             server,
             token: Secret(required("AX_RUNNER_TOKEN")?),
@@ -361,6 +375,9 @@ impl RunnerConfig {
             workdir: non_empty("AX_RUNNER_WORKDIR")
                 .map_or_else(|| std::env::temp_dir().join("ax-runner"), PathBuf::from),
             timeout,
+            ci_timeout,
+            ci_grace: Duration::from_secs(2 * MINUTE),
+            ci_every: Duration::from_secs(15),
             claude: non_empty("AX_CLAUDE_BIN").unwrap_or_else(|| "claude".to_owned()),
             git_config: Vec::new(),
             poll: Duration::from_secs(5),
@@ -634,11 +651,17 @@ mod tests {
         let c = vars(&[]).unwrap();
         assert_eq!((c.server.as_str(), c.github_api.as_str()), ("http://ax-backend:8080", "https://api.github.com"));
         assert_eq!((c.timeout, c.claude.as_str()), (Duration::from_secs(1800), "claude"));
+        assert_eq!(c.ci_timeout, Duration::from_secs(1800));
+        assert_eq!(vars(&[("AX_RUNNER_CI_TIMEOUT", "1h")]).unwrap().ci_timeout, Duration::from_secs(3600));
+        for off in ["0", "off"] {
+            assert_eq!(vars(&[("AX_RUNNER_CI_TIMEOUT", off)]).unwrap().ci_timeout, Duration::ZERO, "{off}");
+        }
         assert!(!format!("{c:?}").contains("ghp_x"));
         assert!(vars(&[("AX_RUNNER_SERVER", "ax-backend")]).is_err());
         assert!(vars(&[("AX_ANTHROPIC_API_KEY", "")]).is_err(), "no Claude key");
         assert!(vars(&[("AX_GITHUB_TOKEN", " ")]).is_err());
         assert!(vars(&[("AX_RUNNER_TIMEOUT", "soon")]).is_err());
+        assert!(vars(&[("AX_RUNNER_CI_TIMEOUT", "soon")]).is_err());
     }
 
     #[test]

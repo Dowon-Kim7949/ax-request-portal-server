@@ -18,9 +18,9 @@ source_files:
   - deploy/runner.Dockerfile
 evidence:
   - crates/api/src/config.rs#L1-L30
-  - crates/api/src/config.rs#L236-L266
+  - crates/api/src/config.rs#L283-L387
   - deploy/compose.yaml#L12-L24
-  - deploy/compose.yaml#L77-L96
+  - deploy/compose.yaml#L81-L103
   - deploy/compose.yaml#L50-L54
   - README.md#section:Configuration
   - .github/workflows/ci.yml#L16-L45
@@ -62,7 +62,7 @@ Everything comes from environment variables (`deploy/.env`, from `deploy/.env.ex
 | `AX_GITHUB_MERGE_TOKEN` | unset | merges a confirmed request's pull request (Contents and Pull requests write; never the runner's token); unset, a confirmation goes back to the developer unmerged |
 | `AX_MERGE_METHOD` | `squash` | `squash`, `merge` or `rebase`; anything else stops the start |
 
-Runner settings (`AX_RUNNER_SERVER`, `AX_GITHUB_TOKEN`, `AX_GITHUB_API`, `AX_RUNNER_WORKDIR`, `AX_RUNNER_TIMEOUT`, `AX_CLAUDE_BIN`) are in [Runner](domains/11_runner.md). Values that must match the frontend's `appConfig` (time zone, scope check, draft cap) are not checked by code.
+Runner settings (`AX_RUNNER_SERVER`, `AX_GITHUB_TOKEN`, `AX_GITHUB_API`, `AX_RUNNER_WORKDIR`, `AX_RUNNER_TIMEOUT`, `AX_RUNNER_CI_TIMEOUT`, `AX_CLAUDE_BIN`) are in [Runner](domains/11_runner.md). Values that must match the frontend's `appConfig` (time zone, scope check, draft cap) are not checked by code.
 
 ## The compose stack (`deploy/compose.yaml`)
 
@@ -104,8 +104,8 @@ To try a dump without touching the live database, restore it into a scratch data
 
 ## Evidence
 
-- `crates/api/src/config.rs#L1-L30` — the server settings table; `crates/api/src/config.rs#L236-L266` — the runner's.
-- `deploy/compose.yaml#L12-L24` — the database service; `deploy/compose.yaml#L77-L96` — the runner service.
+- `crates/api/src/config.rs#L1-L30` — the server settings table; `crates/api/src/config.rs#L283-L387` — the runner's.
+- `deploy/compose.yaml#L12-L24` — the database service; `deploy/compose.yaml#L81-L103` — the runner service.
 - `deploy/api.Dockerfile`, `deploy/web.Dockerfile`, `deploy/runner.Dockerfile` — images.
 - `scripts/cargo.sh`, `scripts/smoke.sh` — development and smoke test.
 - `.github/workflows/ci.yml#L16-L45` — the Rust job.

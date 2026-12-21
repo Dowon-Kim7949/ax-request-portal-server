@@ -128,9 +128,9 @@ DB 테스트에는 PostgreSQL이 필요합니다. `scripts/cargo.sh test`가 버
     - 위키 신뢰도는 문서들의 검토 상태로 정합니다. 모두 검토됐으면 `high`, 절반 이상이면 `medium`, 그 밖에는 `low`입니다.
     - 열린 질문이 있거나 신뢰도가 낮거나 규칙과 충돌하면 많아야 `conditional`입니다.
     - `feasible`나 `conditional` 리포트에는 요청자가 확인할 범위 제안이 함께 붙습니다.
-  - **작업**: 러너는 작업 브랜치 `ax/request-<id>`를 쓰고, 다음 실행은 이 브랜치를 이어 씁니다. 에이전트는 클론에서 코드를 고치고 테스트를 돌립니다(네트워크 도구 금지). 러너가 커밋과 push를 하고 pull request를 열거나, 열려 있는 것을 다시 씁니다.
+  - **작업**: 러너는 작업 브랜치 `ax/request-<id>`를 쓰고, 다음 실행은 이 브랜치를 이어 씁니다. 에이전트는 클론에서 코드를 고치고 테스트를 돌립니다(네트워크 도구 금지). 러너가 커밋과 push를 하고 pull request를 열거나, 열려 있는 것을 다시 씁니다. 그다음 pull request의 head 커밋에 대한 저장소 CI(check run과 commit status, 미리보기 배포 포함)가 끝날 때까지 기다렸다가(`AX_RUNNER_CI_TIMEOUT`) 개발자에게 넘깁니다. 실패한 검사가 있으면 실행 결과는 `tests_failed`이고, 요약에 CI 결과가 적힙니다.
     - PR 크기, 테스트 수, 고친 위키 문서를 작업 실행에 기록합니다(`mergeRequest`, `tests`, `pendingReview`가 붙은 `wikiChanges`). 리포트가 다시 확인하라고 한 화면마다 대기 중인 회귀 확인을 추가합니다.
-    - 머지는 하지 않습니다. 개발자가 포털에서 승인하고 GitHub에서 머지하며, 토큰에도 머지 권한을 주지 않는 게 좋습니다.
+    - 러너는 머지하지 않습니다. 요청자가 결과를 확인하면 포털 서버가 개발자가 승인한 커밋을 자기 토큰으로 머지합니다. 러너 토큰에는 머지 권한을 주지 않는 게 좋습니다.
     - 에이전트가 고친 위키 문서는 `status: verified`로 남지 않습니다. 러너가 `needs_review`로 되돌립니다.
   - 비용은 Claude Code가 보고하는 추정치(`total_cost_usd`, 모델별 내역이 있으면 모델별)이고, 그 작업을 시작한 사람에게 기록합니다.
 - **대시보드와 배포 일정.**
@@ -187,13 +187,14 @@ Compose로 띄울 때는 설정을 `deploy/.env`에 둡니다. 각 항목의 설
 | `AX_ANTHROPIC_API_KEY_PRECHECK`, `AX_ANTHROPIC_API_KEY_REPORT`, `AX_ANTHROPIC_API_KEY_WORK` | 없음 | 한 작업에만 쓰는 키. 그 작업에는 `AX_ANTHROPIC_API_KEY` 대신 이 키를 씁니다. |
 | `AX_RUNNER_TOKEN` | 없음 | 설정하면 AI 작업을 서버가 돌리지 않고 러너(`ax-api runner`)를 기다립니다. 32자 이상이고, 서버와 러너에 같은 값을 둡니다 |
 | `AX_RUNNER_SERVER` | (러너) | 러너가 API에 닿는 주소. Compose에서는 `http://ax-backend:8080` |
-| `AX_GITHUB_TOKEN` | (러너) | 작업 브랜치를 push하고 pull request를 여는 토큰. Contents와 Pull requests 쓰기 권한만 주고, 기본 브랜치는 보호합니다 |
+| `AX_GITHUB_TOKEN` | (러너) | 작업 브랜치를 push하고 pull request를 열고 그 CI 결과를 읽는 토큰. Contents와 Pull requests 쓰기, Checks와 Commit statuses 읽기 권한만 주고, 프로젝트 브랜치는 보호해 병합하지 못하게 합니다 |
 | `AX_GITHUB_API` | `https://api.github.com` | (러너) GitHub REST API. GitHub Enterprise는 `https://HOST/api/v3` |
 | `AX_RUNNER_TIMEOUT` | `30m` | (러너) 에이전트 실행 한 번에 허용하는 시간 |
+| `AX_RUNNER_CI_TIMEOUT` | `30m` | (러너) 작업 실행이 pull request의 CI(미리보기 배포 포함)를 기다리는 최대 시간. 지나면 기다리지 않고 개발자에게 넘깁니다. `0`이면 기다리지 않습니다 |
 | `AX_RUNNER_WORKDIR` | 임시 디렉터리 | (러너) 클론을 두는 곳. 작업마다 디렉터리 하나를 쓰고 끝나면 지웁니다 |
 | `AX_CLAUDE_BIN` | `claude` | (러너) Claude Code 명령 |
 | `AX_AI_PROVIDER` | `stub` | 리포트를 쓰는 제공자: `stub`, 또는 `anthropic`(Claude, 키 필요). 둘 다 코드를 바꾸지 않으며, 작업 실행에는 러너(`AX_RUNNER_TOKEN`)가 필요합니다. 러너를 쓰면 리포트도 러너가 씁니다. |
-| `AX_SCOPE_CHECK` | `true` | 구현 가능 또는 조건부 리포트가 나오면, 개발자 검토 전에 요청자가 AI가 이해한 범위를 확인합니다. 프런트엔드의 `appConfig.workflow.scopeCheck`와 같은 값으로 둡니다. |
+| `AX_SCOPE_CHECK` | `false` | 구현 가능 또는 조건부 리포트가 나오면, 개발자 검토 전에 요청자가 AI가 이해한 범위를 확인합니다. 프런트엔드의 `appConfig.workflow.scopeCheck`와 같은 값으로 둡니다. |
 | `AX_TIME_ZONE` | `Asia/Seoul` | 업무 달력의 시간대(IANA 이름). 희망일과 배포일, 지연, 월별 합계를 계산할 때 "오늘"의 기준입니다. 프런트엔드의 `appConfig.organization.timeZone`과 같은 값으로 둡니다. PostgreSQL이 모르는 이름이면 서버가 시작되지 않습니다. |
 | `AX_DRAFTS_PER_ACCOUNT` | `20` | 한 사람이 저장할 수 있는 초안 수. 프런트엔드의 `drafts.maxPerAccount`와 같은 값으로 둡니다. |
 | `AX_UPLOAD_DIR` | `uploads` | 올린 첨부를 두는 곳. 없으면 만듭니다. Compose에서는 `uploads` 볼륨에 둡니다. |

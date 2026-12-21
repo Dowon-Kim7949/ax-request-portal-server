@@ -1,12 +1,14 @@
 //! The GitHub calls a work run needs: its pull request, opened once and
 //! reused by later runs on the same branch, or only looked up when a run
-//! changed nothing. The token may push and open pull requests; nothing here
-//! merges, and the token should not be able to: the portal's server merges,
-//! with its own token, once the requester confirms (`releases`).
+//! changed nothing; and what the repository's CI reports on the commit
+//! (`ci`). The token may push, open pull requests and read checks; nothing
+//! here merges, and the token should not be able to: the portal's server
+//! merges, with its own token, once the requester confirms (`releases`).
 
 use serde_json::{Value, json};
 
 use super::RunError;
+use super::ci::{self, Check};
 use super::git::Repo;
 
 pub struct GitHub<'a> {
@@ -98,6 +100,31 @@ impl GitHub<'_> {
             info["headSha"] = json!(sha);
         }
         Ok(info)
+    }
+
+    /// What the repository's CI reports on `sha`: its check runs, every page
+    /// of them, and its commit statuses (the latest per context).
+    pub async fn checks(&self, repo: &Repo, sha: &str) -> Result<Vec<Check>, RunError> {
+        if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(RunError::fail(format!("not a commit: {sha}")));
+        }
+        let commit = format!("{}/repos/{}/{}/commits/{sha}", self.api, repo.owner, repo.name);
+        let mut checks = Vec::new();
+        for page in 1..=10u32 {
+            let page = page.to_string();
+            let listed = self
+                .call(self.http.get(format!("{commit}/check-runs")).query(&[("per_page", "100"), ("page", &page)]))
+                .await?;
+            let runs = listed["check_runs"].as_array().map(Vec::as_slice).unwrap_or_default();
+            checks.extend(runs.iter().map(ci::check_run));
+            let total = listed["total_count"].as_u64().and_then(|t| usize::try_from(t).ok()).unwrap_or(0);
+            if runs.is_empty() || checks.len() >= total {
+                break;
+            }
+        }
+        let status = self.call(self.http.get(format!("{commit}/status")).query(&[("per_page", "100")])).await?;
+        checks.extend(status["statuses"].as_array().into_iter().flatten().map(ci::commit_status));
+        Ok(checks)
     }
 }
 

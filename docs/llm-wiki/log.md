@@ -24,6 +24,27 @@ contains_sensitive_info: false
 
 This is an append-only change log. Do not edit existing entries; add new changes at the top.
 
+## 2026-12-21 - The runner waits for the pull request's CI
+
+- status: needs_review
+- actor: claude-code
+- scope: code, docs
+- changed:
+  - crates/api/src/runner/ci.rs (new), runner/github.rs (`checks`), runner/mod.rs (the wait in the work run), config.rs (`AX_RUNNER_CI_TIMEOUT`)
+  - tests: crates/api/tests/runner.rs (fake GitHub reports CI), unit tests in runner/ci.rs and config.rs
+  - deploy/.env.example, deploy/compose.yaml, README.md, README.ko.md (the setting, the token's Checks and Commit statuses read; README.ko's `AX_SCOPE_CHECK` default and who merges)
+  - docs/llm-wiki: domains/11_runner, OPERATIONS, SECURITY
+- summary:
+  - After opening or reusing the pull request, a work run waits for the check runs and commit statuses on its head, preview deployment included, before handing over. A failing check makes it `tests_failed`; what CI said leads the summary. No CI within two minutes, a wait past `AX_RUNNER_CI_TIMEOUT`, or checks GitHub will not show hand the run over with the agent's outcome and a note.
+  - No contract change: the run waits in `opening_mr`, and the result is in `outcome` and `summary`.
+  - Runner settings in OPERATIONS and Runner are cited by line range again (`config.rs#L283-L387`, `compose.yaml#L81-L103`); the old ranges had drifted. SECURITY now names all three GitHub tokens.
+- evidence:
+  - crates/api/src/runner/ci.rs, crates/api/src/runner/github.rs#symbol:checks, crates/api/tests/runner.rs
+- caveats:
+  - Tested against a fake GitHub only; not yet run against a real repository's CI.
+- review items:
+  - domains/11_runner, OPERATIONS, SECURITY are needs_review.
+
 ## 2026-12-21 - Three human steps; the server merges what the requester confirms
 
 - status: needs_review
