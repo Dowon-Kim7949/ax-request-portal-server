@@ -8,7 +8,6 @@ use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::calendar::{civil_from_days, days_from_civil};
 use crate::lang::Lang;
 use crate::requests::lifecycle::Status;
 use crate::requests::store::{StoredRequest, field};
@@ -103,22 +102,22 @@ pub async fn notify_status(
             (&requester, "rejected", json!({ "reason": reason }), false)
         }
         Status::InProgress => (&requester, "workStarted", title, false),
-        Status::CodeReview => {
-            notify(tx, &devs, "workFinished", json!({}), id, true, actor).await?;
-            if field(d, "work").get("preview").is_some() {
-                notify(tx, &requester, "previewReady", title, id, false, actor).await?;
-            }
-            return Ok(());
-        }
-        Status::Verification => {
-            let count = field(d, "acceptanceCriteria").as_array().map_or(0, Vec::len);
-            (&requester, "pleaseCheck", json!({ "count": count }), true)
+        Status::CodeReview => (&devs, "workFinished", json!({}), true),
+        Status::Verification => (&requester, "pleaseCheck", title, true),
+        Status::ChangesRequested if event == "releaseFailed" => {
+            // Why it was not merged: the note of the timeline's last entry.
+            let reason = request.timeline.last().and_then(|e| e["note"].as_str()).unwrap_or(&request.title);
+            (&devs, "releaseFailed", json!({ "reason": reason }), true)
         }
         Status::ChangesRequested => (&devs, "issueReported", title, true),
-        Status::ReleaseScheduled => (&devs, "scheduleRelease", json!({}), true),
-        Status::Done => (&requester, "released", title, false),
+        Status::Done => {
+            let mut everyone = vec![request.requester_id];
+            everyone.extend(devs.iter().filter(|d| **d != request.requester_id));
+            return notify(tx, &everyone, "released", title, id, false, actor).await;
+        }
         Status::Cancelled => (&devs, "cancelled", title, false),
-        Status::Submitted | Status::Reporting => return Ok(()),
+        // The merge runs on its own; the next notice is "live" or "it failed".
+        Status::Submitted | Status::Reporting | Status::Releasing => return Ok(()),
     };
     notify(tx, to, key, params, id, action, actor).await
 }
@@ -184,90 +183,29 @@ fn text(lang: Lang, key: &str, params: &Map<String, Value>) -> (String, String) 
         "workFinished" => (
             if ko { "AI 작업이 끝났습니다" } else { "AI work is done" },
             (if ko {
-                "변경 내용과 테스트 결과를 검토해 주세요."
+                "미리보기에서 완료 기준을 테스트해 주세요."
             } else {
-                "Review the changes and test results."
+                "Test the acceptance criteria on the preview."
             })
             .into(),
-        ),
-        "previewReady" => (
-            if ko { "바뀐 화면을 미리 볼 수 있습니다" } else { "You can preview the change" },
-            if ko {
-                format!("{} \u{2014} 반영 전에 보고 의견을 주시면 먼저 고칠 수 있습니다.", p("title"))
-            } else {
-                format!("{} \u{2014} tell us what you think before it goes in, and it can be fixed first.", p("title"))
-            },
-        ),
-        "previewGood" => (
-            if ko { "요청자가 미리보기를 좋다고 했습니다" } else { "The requester likes the preview" },
-            p("title"),
-        ),
-        "previewChange" => (
-            if ko {
-                "요청자가 미리보기에서 수정을 요청했습니다"
-            } else {
-                "The requester asked for a change in the preview"
-            },
-            p("note"),
         ),
         "pleaseCheck" => (
             if ko { "결과를 확인해 주세요" } else { "Please check the result" },
             if ko {
-                format!("완료 기준 {}개를 하나씩 확인해 주시면 됩니다.", p("count"))
+                format!("{} \u{2014} 개발자가 테스트를 마쳤습니다. 확인하시면 바로 운영에 반영됩니다.", p("title"))
             } else {
-                format!("Check the {} acceptance criteria one by one.", p("count"))
+                format!("{} \u{2014} the developer has tested it. Once you confirm, it goes live.", p("title"))
             },
         ),
         "issueReported" => {
-            (if ko { "확인에서 문제가 나왔습니다" } else { "A problem was found in the check" }, p("title"))
+            (if ko { "요청자가 문제를 알렸습니다" } else { "The requester reported a problem" }, p("title"))
         }
-        "scheduleRelease" => (
-            if ko { "배포 일정을 정해 주세요" } else { "Set a release date" },
-            (if ko { "요청자가 결과를 확인했습니다." } else { "The requester has confirmed the result." }).into(),
-        ),
-        "released" => (if ko { "반영되었습니다" } else { "It is live" }, p("title")),
+        "releaseFailed" => (if ko { "운영 반영에 실패했습니다" } else { "The release failed" }, p("reason")),
+        "released" => (if ko { "운영에 반영되었습니다" } else { "It is live" }, p("title")),
         "cancelled" => (if ko { "요청이 취소되었습니다" } else { "Request cancelled" }, p("title")),
-        "releaseDateSet" => (
-            if ko { "배포 예정일이 정해졌습니다" } else { "Release date set" },
-            if ko {
-                format!("{}에 반영할 예정입니다.", readable_date(lang, &p("date")))
-            } else {
-                format!("Planned to go live on {}.", readable_date(lang, &p("date")))
-            },
-        ),
         other => (other, String::new()),
     };
     (title.to_owned(), body)
-}
-
-/// A calendar date as people read it, like the mock's `readableDate`:
-/// "11월 5일 (목)" / "Thu, Nov 5". Anything but `YYYY-MM-DD` comes back as is;
-/// an out-of-range day rolls over, as JavaScript's `Date.UTC` does.
-pub fn readable_date(lang: Lang, value: &str) -> String {
-    let b = value.as_bytes();
-    let well_formed = b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
-    if !well_formed {
-        return value.to_owned();
-    }
-    let num = |r: std::ops::Range<usize>| value[r].parse::<i64>().unwrap_or_default();
-    let (year, month, day) = (num(0..4), num(5..7), num(8..10));
-    // Months roll into years, days into months, as Date.UTC(year, month - 1, day).
-    let months = year * 12 + (month - 1);
-    let days = days_from_civil(months.div_euclid(12), months.rem_euclid(12) + 1, 1) + day - 1;
-    let (_, m, d) = civil_from_days(days);
-    let weekday = (days + 4).rem_euclid(7) as usize; // 1970-01-01 was a Thursday
-    match lang {
-        Lang::Ko => format!("{m}월 {d}일 ({})", ["일", "월", "화", "수", "목", "금", "토"][weekday]),
-        Lang::En => {
-            let wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekday];
-            let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-                [usize::try_from(m - 1).unwrap_or_default()];
-            format!("{wd}, {mon} {d}")
-        }
-    }
 }
 
 #[cfg(test)]
@@ -275,35 +213,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn readable_dates() {
-        assert_eq!(readable_date(Lang::Ko, "2026-11-05"), "11월 5일 (목)");
-        assert_eq!(readable_date(Lang::En, "2026-11-05"), "Thu, Nov 5");
-        assert_eq!(readable_date(Lang::En, "2028-02-29"), "Tue, Feb 29");
-        assert_eq!(readable_date(Lang::Ko, "2027-01-01"), "1월 1일 (금)");
-        assert_eq!(readable_date(Lang::En, "2026-02-31"), "Tue, Mar 3", "rolls over like Date.UTC");
-        assert_eq!(readable_date(Lang::En, "next week"), "next week");
-    }
-
-    #[test]
     fn notifications_read_like_the_mock() {
         let params = |v: Value| v.as_object().unwrap().clone();
-        let n = render(Lang::En, Uuid::nil(), Some(7), "pleaseCheck", &params(json!({ "count": 3 })), "t", None);
-        assert_eq!(n["title"], "[#7] Please check the result");
-        assert_eq!(n["body"], "Check the 3 acceptance criteria one by one.");
+        let n = render(
+            Lang::En,
+            Uuid::nil(),
+            Some(9),
+            "pleaseCheck",
+            &params(json!({ "title": "Search notices" })),
+            "t",
+            None,
+        );
+        assert_eq!(n["title"], "[#9] Please check the result");
+        assert_eq!(n["body"], "Search notices \u{2014} the developer has tested it. Once you confirm, it goes live.");
         assert!(n.get("readAt").is_none());
         let n = render(
             Lang::Ko,
             Uuid::nil(),
-            Some(7),
-            "releaseDateSet",
-            &params(json!({ "date": "2026-11-05" })),
+            Some(9),
+            "releaseFailed",
+            &params(json!({ "reason": "충돌" })),
             "t",
             Some("r"),
         );
-        assert_eq!(n["body"], "11월 5일 (목)에 반영할 예정입니다.");
+        assert_eq!(n["title"], "[#9] 운영 반영에 실패했습니다");
+        assert_eq!(n["body"], "충돌");
         assert_eq!(n["readAt"], "r");
-        let n = render(Lang::Ko, Uuid::nil(), None, "previewReady", &params(json!({ "title": "검색" })), "t", None);
-        assert_eq!(n["title"], "바뀐 화면을 미리 볼 수 있습니다");
-        assert_eq!(n["body"], "검색 \u{2014} 반영 전에 보고 의견을 주시면 먼저 고칠 수 있습니다.");
+        let n = render(Lang::Ko, Uuid::nil(), None, "released", &params(json!({ "title": "검색" })), "t", None);
+        assert_eq!(n["title"], "운영에 반영되었습니다");
     }
 }

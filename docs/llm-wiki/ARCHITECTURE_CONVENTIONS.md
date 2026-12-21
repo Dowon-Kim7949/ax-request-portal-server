@@ -2,11 +2,11 @@
 title: Architecture Conventions
 tags:
   - llm-wiki
-  - verified
-status: verified
+  - needs-review
+status: needs_review
 doc_type: architecture_conventions
 project: ax-request-portal-server
-last_updated: 2026-11-23
+last_updated: 2026-12-21
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -27,8 +27,6 @@ related:
   - docs/llm-wiki/DATA_MODEL.md
 visibility: public
 contains_sensitive_info: false
-reviewed_by: Kim Dowon
-reviewed_at: 2026-11-27
 ---
 
 # Architecture Conventions
@@ -52,7 +50,7 @@ reviewed_at: 2026-11-27
 6. **Schema changes are new migration files**; an applied migration is never edited. Teams and users are never deleted; reference them with `ON DELETE RESTRICT`. AI usage rows copy the caller's `team_id` at call time ([Data Model](DATA_MODEL.md)).
 7. **One transaction per state change**: status, timeline, notifications and job enqueue commit together, under a row lock on the request.
 8. **Server text follows `Accept-Language`** (`ko` | `en`); every message is written in both languages at the call site.
-9. **The AI never merges, never approves its own wiki edits, and never moves a request past a human checkpoint** ([Lifecycle](domains/05_lifecycle.md#human-checkpoints), [Runner](domains/11_runner.md)).
+9. **The AI never merges, never approves its own wiki edits, and never moves a request past a human checkpoint** ([Lifecycle](domains/05_lifecycle.md#human-checkpoints), [Runner](domains/11_runner.md)). Only the server merges (`releases`), after the requester confirms, and only the commit the developer approved.
 10. **A new setting** goes into `deploy/.env.example`, `deploy/compose.yaml`, `config.rs` and the README "Configuration" section together ([Operations](OPERATIONS.md)).
 11. **Nothing organisation-specific** in the repository: no internal hosts, project or customer names, real data, keys or passwords. Commits use the GitHub noreply author.
 

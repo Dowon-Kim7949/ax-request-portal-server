@@ -127,66 +127,137 @@ async fn from_review_to_release(pool: PgPool) {
     );
     assert!(inbox(&pool, &w.dev).await.is_empty(), "the actor is not told");
 
-    // The AI opens the merge request; the developer approves the merge.
-    set(&pool, "code_review", json!({})).await;
-    let (status, request) = act(&pool, &w.dev, json!({ "event": "approveMerge" })).await;
-    assert_eq!(status, StatusCode::OK, "{request}");
-    assert_eq!(
-        request["verification"],
-        json!([{ "criterionId": "c1", "result": "pending" }, { "criterionId": "c2", "result": "pending" }])
-    );
-    assert_eq!(inbox(&pool, &w.requester).await[0]["body"], "Check the 2 acceptance criteria one by one.");
-
-    // The requester checks the result.
-    let (status, request) = put(&pool, &w.requester, "verification", json!({ "checks": [{ "criterionId": "c1", "result": "passed", "note": "fine" }, { "criterionId": "x", "result": "failed" }] })).await;
+    // The AI opens the merge request; the developer tests it on the preview.
+    set(
+        &pool,
+        "code_review",
+        json!({
+            "work": { "attempt": 1, "startedAt": "2026-11-19T00:00:00.000Z", "phase": "finished", "branch": "ax/request-1",
+                      "mergeRequest": { "number": 7, "url": "https://git.example.com/portal/-/merge_requests/7",
+                                        "filesChanged": 1, "additions": 2, "deletions": 0, "headSha": "abc1234" } },
+            "verification": [{ "criterionId": "c1", "result": "pending" }, { "criterionId": "c2", "result": "pending" }]
+        }),
+    )
+    .await;
+    let (status, request) = put(&pool, &w.dev, "verification", json!({ "checks": [{ "criterionId": "c1", "result": "passed", "note": "fine" }, { "criterionId": "x", "result": "failed" }] })).await;
     assert_eq!(status, StatusCode::OK, "{request}");
     assert_eq!(
         request["verification"],
         json!([{ "criterionId": "c1", "result": "passed", "note": "fine" }, { "criterionId": "c2", "result": "pending" }])
     );
-    assert_eq!(put(&pool, &w.dev, "verification", json!({ "checks": [] })).await.0, StatusCode::FORBIDDEN);
-    let (status, body) =
-        act(&pool, &w.requester, json!({ "event": "confirmResult", "checks": checks(&["passed", "failed"]) })).await;
+    let (status, body) = put(&pool, &w.requester, "verification", json!({ "checks": [] })).await;
     assert_eq!(
         (status, body["message"].as_str()),
-        (StatusCode::CONFLICT, Some("Every acceptance criterion must pass before you confirm."))
+        (StatusCode::FORBIDDEN, Some("Only the responsible developer can record the test."))
     );
+    let (status, body) = act(&pool, &w.requester, json!({ "event": "confirmResult" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "not before the developer approves: {body}");
     let (status, body) =
-        act(&pool, &w.requester, json!({ "event": "reportIssue", "checks": checks(&["passed", "passed"]) })).await;
+        act(&pool, &w.dev, json!({ "event": "approveWork", "checks": checks(&["passed", "failed"]) })).await;
     assert_eq!(
         (status, body["message"].as_str()),
-        (StatusCode::CONFLICT, Some("Mark at least one acceptance criterion as not working."))
+        (StatusCode::CONFLICT, Some("Every acceptance criterion must pass on the preview before you approve."))
     );
-    let (status, request) =
-        act(&pool, &w.requester, json!({ "event": "confirmResult", "checks": checks(&["passed", "passed"]) })).await;
-    assert_eq!((status, &request["status"]), (StatusCode::OK, &json!("release_scheduled")));
-    assert_eq!(inbox(&pool, &w.dev).await[0]["title"], "[#1] Set a release date");
-    assert_eq!(put(&pool, &w.dev, "verification", json!({ "checks": [] })).await.0, StatusCode::FORBIDDEN);
+    let (status, request) = act(
+        &pool,
+        &w.dev,
+        json!({ "event": "approveWork", "checks": checks(&["passed", "passed"]), "note": " Try the notice list " }),
+    )
+    .await;
+    assert_eq!((status, &request["status"]), (StatusCode::OK, &json!("verification")), "{request}");
+    assert_eq!(
+        request["verification"],
+        json!([{ "criterionId": "c1", "result": "passed" }, { "criterionId": "c2", "result": "passed" }])
+    );
+    assert_eq!(request["release"], json!({ "approvedSha": "abc1234" }), "the approval names the commit tested");
+    assert_eq!(last_event(&request)["note"], "Try the notice list");
+    let mail = inbox(&pool, &w.requester).await;
+    assert_eq!(
+        (mail[0]["title"].as_str(), mail[0]["body"].as_str()),
+        (
+            Some("[#1] Please check the result"),
+            Some("Search notices \u{2014} the developer has tested it. Once you confirm, it goes live.")
+        )
+    );
+    let (status, body) = put(&pool, &w.dev, "verification", json!({ "checks": [] })).await;
+    assert_eq!(
+        (status, body["message"].as_str()),
+        (StatusCode::CONFLICT, Some("The request is not being tested on its preview right now."))
+    );
 
-    // The developer plans and marks the release.
+    // The requester reports a problem: a note, back to the developer.
+    let (status, body) = act(&pool, &w.requester, json!({ "event": "reportIssue" })).await;
+    assert_eq!((status, body["issues"][0]["path"].as_str()), (StatusCode::BAD_REQUEST, Some("note")));
+    let (status, request) = act(&pool, &w.requester, json!({ "event": "reportIssue", "note": "No hint shows" })).await;
+    assert_eq!((status, &request["status"]), (StatusCode::OK, &json!("changes_requested")));
+    assert_eq!(last_event(&request)["note"], "No hint shows");
+    assert_eq!(inbox(&pool, &w.dev).await[0]["title"], "[#1] The requester reported a problem");
+
+    // Tested again and confirmed: the request waits for this server's merge.
+    set(&pool, "verification", json!({ "release": { "approvedSha": "abc1234" } })).await;
+    let (status, request) = act(&pool, &w.requester, json!({ "event": "confirmResult" })).await;
+    assert_eq!((status, &request["status"]), (StatusCode::OK, &json!("releasing")), "{request}");
+    let queued: i64 = sqlx::query_scalar("select count(*) from merges where request_id = 1 and status = 'queued'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(queued, 1, "one merge queued");
+    let (status, body) = act(&pool, &w.dev, json!({ "event": "runWork" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "nobody moves a request while it goes live: {body}");
+    // The earlier flow's events are gone.
     let (status, body) = act(&pool, &w.dev, json!({ "event": "markReleased" })).await;
-    assert_eq!((status, body["code"].as_str()), (StatusCode::CONFLICT, Some("guard_failed")));
-    let (status, body) = put(&pool, &w.dev, "release", json!({ "scheduledDate": "2000-01-03" })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(
-        body["message"].as_str().unwrap().starts_with("The release date cannot be in the past. Today is "),
-        "{body}"
-    );
-    let (status, request) =
-        put(&pool, &w.dev, "release", json!({ "scheduledDate": "2099-12-30", "note": "Tuesday window" })).await;
-    assert_eq!(status, StatusCode::OK, "{request}");
-    assert_eq!(request["release"], json!({ "scheduledDate": "2099-12-30", "note": "Tuesday window" }));
-    let entry = last_event(&request);
-    assert_eq!((&entry["event"], &entry["note"]), (&json!("release_updated"), &json!("2099-12-30")));
-    assert!(entry.get("from").is_none());
-    assert_eq!(inbox(&pool, &w.requester).await[0]["body"], "Planned to go live on Wed, Dec 30.");
-    assert_eq!(put(&pool, &w.requester, "release", json!({ "note": "x" })).await.0, StatusCode::FORBIDDEN);
+    assert_eq!((status, body["issues"][0]["path"].as_str()), (StatusCode::BAD_REQUEST, Some("event")));
+    assert_eq!(put(&pool, &w.dev, "release", json!({ "note": "x" })).await.0, StatusCode::NOT_FOUND);
+}
 
-    let (status, request) = act(&pool, &w.dev, json!({ "event": "markReleased" })).await;
-    assert_eq!((status, &request["status"]), (StatusCode::OK, &json!("done")));
-    assert!(request["release"]["releasedAt"].is_string());
-    assert_eq!(inbox(&pool, &w.requester).await[0]["title"], "[#1] It is live");
-    assert_eq!(put(&pool, &w.dev, "release", json!({ "note": "late" })).await.0, StatusCode::CONFLICT);
+#[sqlx::test(migrator = "ax_api::db::MIGRATOR")]
+async fn a_developers_own_request_goes_live_on_their_approval(pool: PgPool) {
+    let w = world(&pool).await;
+    // The developer files a request on their own project.
+    let (_, projects) = send(&pool, "GET", "/projects", Some(&w.dev), "en", None).await;
+    let request = json!({
+        "projectId": projects[0]["id"], "type": "change", "title": "Faster list", "targetIds": [],
+        "currentBehavior": "Slow", "desiredBehavior": "Fast",
+        "acceptanceCriteria": [{ "text": "The list opens in a second" }], "attachmentIds": [],
+    });
+    let (status, body) = send(&pool, "POST", "/requests", Some(&w.dev), "en", Some(request)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    sqlx::query("update requests set status = 'code_review' where id = 2").execute(&pool).await.unwrap();
+
+    let (status, request) = send(
+        &pool,
+        "POST",
+        "/requests/2/transitions",
+        Some(&w.dev),
+        "en",
+        Some(json!({ "event": "approveWork", "checks": checks(&["passed"]) })),
+    )
+    .await;
+    assert_eq!((status, &request["status"]), (StatusCode::OK, &json!("releasing")), "{request}");
+    let timeline: Vec<(String, String, String)> = request["timeline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(2)
+        .map(|e| {
+            (
+                e["event"].as_str().unwrap().to_owned(),
+                e["from"].as_str().unwrap().to_owned(),
+                e["to"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        timeline,
+        [
+            ("confirmResult".to_owned(), "verification".to_owned(), "releasing".to_owned()),
+            ("approveWork".to_owned(), "code_review".to_owned(), "verification".to_owned()),
+        ]
+    );
+    let queued: i64 =
+        sqlx::query_scalar("select count(*) from merges where request_id = 2").fetch_one(&pool).await.unwrap();
+    assert_eq!(queued, 1);
 }
 
 #[sqlx::test(migrator = "ax_api::db::MIGRATOR")]
@@ -282,32 +353,12 @@ async fn who_may_cancel_and_what_is_refused(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "ax_api::db::MIGRATOR")]
-async fn preview_feedback_and_regression(pool: PgPool) {
+async fn regression_checks(pool: PgPool) {
     let w = world(&pool).await;
-    set(&pool, "code_review", json!({ "work": { "attempt": 1, "startedAt": "2026-11-19T00:00:00.000Z", "phase": "finished", "branch": "ax/request-1" } })).await;
-    let feedback = json!({ "verdict": "needs_change", "note": " Bigger text " });
-    let (status, body) = put(&pool, &w.requester, "preview-feedback", feedback.clone()).await;
+    // The requester's reaction to a preview is gone with the earlier flow.
     assert_eq!(
-        (status, body["message"].as_str()),
-        (StatusCode::CONFLICT, Some("There is no preview to comment on right now."))
-    );
-
-    set(&pool, "code_review", json!({ "work": { "attempt": 1, "startedAt": "2026-11-19T00:00:00.000Z", "phase": "finished", "branch": "ax/request-1", "preview": { "url": "/preview.svg" } } })).await;
-    assert_eq!(put(&pool, &w.dev, "preview-feedback", feedback.clone()).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(
-        put(&pool, &w.requester, "preview-feedback", json!({ "verdict": "needs_change" })).await.0,
-        StatusCode::BAD_REQUEST
-    );
-    let (status, request) = put(&pool, &w.requester, "preview-feedback", feedback).await;
-    assert_eq!((status, &request["status"]), (StatusCode::OK, &json!("code_review")), "{request}");
-    assert_eq!(request["work"]["previewFeedback"]["verdict"], "needs_change");
-    assert_eq!(request["work"]["previewFeedback"]["note"], "Bigger text");
-    let entry = last_event(&request);
-    assert_eq!((&entry["event"], &entry["note"]), (&json!("preview_needs_change"), &json!("Bigger text")));
-    let mail = inbox(&pool, &w.dev).await;
-    assert_eq!(
-        (mail[0]["title"].as_str(), mail[0]["body"].as_str()),
-        (Some("[#1] The requester asked for a change in the preview"), Some("Bigger text"))
+        put(&pool, &w.requester, "preview-feedback", json!({ "verdict": "looks_good" })).await.0,
+        StatusCode::NOT_FOUND
     );
 
     // Regression checks.

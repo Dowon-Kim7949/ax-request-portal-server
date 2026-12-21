@@ -391,8 +391,9 @@ impl Runner {
 
         let summary = answer["summary"].as_str().unwrap_or_default();
         let body = format!(
-            "Request #{id}: {title}\n\n{summary}\n\nOpened by the AX Request Portal's AI. A developer reviews and merges it; \
-             wiki edits wait for their own review."
+            "Request #{id}: {title}\n\n{summary}\n\nOpened by the AX Request Portal's AI. The developer tests it on its preview, \
+             and the requester's confirmation merges it (the portal's server does, never the AI); wiki edits wait \
+             for their own review."
         );
         let pr =
             github.pull_request(&repo, &branch, &base, &format!("[AX #{id}] {title}"), &body).await.map_err(after)?;

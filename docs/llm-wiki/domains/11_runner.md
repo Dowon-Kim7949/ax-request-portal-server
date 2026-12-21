@@ -2,11 +2,11 @@
 title: Runner
 tags:
   - llm-wiki
-  - verified
-status: verified
+  - needs-review
+status: needs_review
 doc_type: domain
 project: ax-request-portal-server
-last_updated: 2026-12-11
+last_updated: 2026-12-21
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -47,8 +47,6 @@ related:
   - docs/llm-wiki/SECURITY.md
 visibility: public
 contains_sensitive_info: false
-reviewed_at: 2026-12-11
-reviewed_by: Kim Dowon
 ---
 
 # Runner
@@ -79,7 +77,8 @@ Running report and work jobs with Claude Code on a clone of the project's GitHub
 - **Work flow**: branch `ax/request-<id>` (or the one already on the request; a revision continues the same branch and pull request) → `git push --dry-run` to that branch, before the agent spends anything (a token without the right to push fails the job here, at no cost) → `editing` → agent → no changed files commits nothing and is judged by `Unchanged`: when the branch already exists and a pull request from it is open (`open_pull_request`, looked up, never opened), the run checked that pull request and keeps its link; it is `success` if the agent says so and some tests ran ("No file needed changing…"), `tests_failed` if the tests fail, and otherwise `error`; without an open pull request it delivered nothing and is `error` ("The agent changed no files") → `unverify_wiki` → `opening_mr` → commit `[AX #<id>] <title> (run <attempt>)` → push → reuse the open pull request for the branch or open one into the project's branch, the clone's `HEAD` (`pull_request`) → report size and changed wiki pages.
 - **Wiki review state**: `unverify_wiki` turns `status: verified` into `needs_review` in every wiki page the agent changed or added, before committing. This rule lives in the runner, not the server.
 - **The project's branch** (`repository.branch`) is cloned with `--branch` and the run's branch grows from it. A branch the repository does not have ("not found in upstream origin") fails the job without retries, like a refused token (`git::refused`).
-- **Nothing merges**: there is no merge call; protect the default branch and give the token Contents and Pull requests write only ([Security](../SECURITY.md)).
+- **The runner never merges**: it has no merge call; protect the project's branch and give its token Contents and Pull requests write only ([Security](../SECURITY.md)). The pull request it reports carries its head commit (`headSha`, kept by `ai::agent::work`): the developer's approval names it, and the server merges that commit once the requester confirms ([Lifecycle](05_lifecycle.md#the-release)). The pull request's body says so.
+- **The preview**: the server fills `work.preview.url` from the project's `repository.previewUrl` with the pull request's number and branch when the run ends; the runner does not wait for the repository's CI.
 
 ## Image and deployment
 

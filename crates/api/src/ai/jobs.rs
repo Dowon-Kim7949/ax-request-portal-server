@@ -18,6 +18,7 @@ use crate::notifications;
 use crate::projects::Project;
 use crate::requests::lifecycle::{Event, Status};
 use crate::requests::store::{self, Actor, StoredRequest, field};
+use crate::requests::transitions::untested;
 
 /// Tries before a job is given up; the request then waits for a person.
 pub const MAX_ATTEMPTS: i32 = 3;
@@ -305,7 +306,8 @@ pub async fn complete(
                 Some(since) => usage::spent_since(&mut *tx, request.id, "work", &since).await?,
                 None => cost_krw,
             };
-            apply_work(&mut request, result, &at, run_cost)
+            let project = Project::find(&mut *tx, &request.project_id.to_string()).await?;
+            apply_work(&mut request, result, &at, run_cost, project.as_ref())
         }
     };
     let from = request.status;
@@ -415,8 +417,16 @@ fn apply_report(request: &mut StoredRequest, result: super::ReportResult, at: &s
 }
 
 /// Closes the work run with the provider's result and what the whole run
-/// cost, every attempt included.
-fn apply_work(request: &mut StoredRequest, result: super::WorkResult, at: &str, cost_krw: f64) -> Event {
+/// cost, every attempt included. The developer tests the new build from the
+/// start, on the pull request's preview where the project names one.
+fn apply_work(
+    request: &mut StoredRequest,
+    result: super::WorkResult,
+    at: &str,
+    cost_krw: f64,
+    project: Option<&Project>,
+) -> Event {
+    let pending = untested(request);
     let d = &mut request.details;
     let mut work = field(d, "work").clone();
     if !work.is_object() {
@@ -432,7 +442,16 @@ fn apply_work(request: &mut StoredRequest, result: super::WorkResult, at: &str, 
     for (key, value) in result.extra {
         work[key.as_str()] = value;
     }
+    if work.get("preview").is_none() {
+        let number = work["mergeRequest"]["number"].as_u64();
+        let branch = work["branch"].as_str().unwrap_or_default();
+        let url = number.and_then(|n| project?.repository.preview_for(n, branch));
+        if let Some(url) = url {
+            work["preview"] = json!({ "url": url, "screenshots": [] });
+        }
+    }
     d.insert("work".into(), work);
+    d.insert("verification".into(), pending);
     if !result.regression.is_empty() {
         d.insert("regression".into(), Value::Array(result.regression));
     }

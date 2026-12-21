@@ -34,9 +34,10 @@ async fn serve(app: Router) -> String {
     url
 }
 
-/// The API, taking no AI jobs itself: they wait for a runner.
+/// The API, taking no AI jobs itself: they wait for a runner. These tests walk
+/// every step, the optional scope check included.
 async fn api(pool: &PgPool, token: Option<&str>) -> String {
-    let ai = AiSettings { runner_token: token.map(Secret::new), ..AiSettings::default() };
+    let ai = AiSettings { runner_token: token.map(Secret::new), scope_check: true, ..AiSettings::default() };
     let state = AppState { db: Some(pool.clone()), files: files(), ai, ..AppState::default() };
     serve(router(state, &Config::from_lookup(|_| None).unwrap())).await
 }
@@ -57,7 +58,7 @@ async fn github() -> (String, Created) {
     };
     let one = |UrlPath(n): UrlPath<u64>| async move {
         Json(
-            json!({ "number": n, "html_url": format!("https://github.com/acme/portal/pull/{n}"), "changed_files": 2, "additions": 3, "deletions": 0 }),
+            json!({ "number": n, "html_url": format!("https://github.com/acme/portal/pull/{n}"), "changed_files": 2, "additions": 3, "deletions": 0, "head": { "sha": "abc1234def" } }),
         )
     };
     let app = Router::new()
@@ -207,7 +208,8 @@ async fn filed_on(pool: &PgPool, branch: Option<&str>) -> (String, String) {
     let (_, requester) = signed_in(pool, "req@example.com", Role::Requester).await;
     let mut project = json!({
         "name": "Portal", "description": "Notice board", "icon": "globe",
-        "repository": { "provider": "github", "url": "https://github.com/acme/portal" },
+        "repository": { "provider": "github", "url": "https://github.com/acme/portal",
+                        "previewUrl": "https://preview.example.com/pr-{pr}/" },
         "wikiPath": "docs/llm-wiki", "ownerIds": [dev_user.id.to_string()],
         "targets": [{ "name": "Notices" }, { "name": "Search" }], "constraints": [], "active": true,
     });
@@ -268,8 +270,15 @@ async fn a_runner_reports_with_evidence_then_opens_a_pull_request(pool: PgPool) 
     assert_eq!((&work["outcome"], &work["phase"]), (&json!("success"), &json!("finished")));
     assert_eq!(
         work["mergeRequest"],
-        json!({ "number": 12, "url": "https://github.com/acme/portal/pull/12", "filesChanged": 2, "additions": 3, "deletions": 0 })
+        json!({ "number": 12, "url": "https://github.com/acme/portal/pull/12", "filesChanged": 2, "additions": 3, "deletions": 0, "headSha": "abc1234def" }),
+        "with the commit the developer will test and approve"
     );
+    assert_eq!(
+        work["preview"],
+        json!({ "url": "https://preview.example.com/pr-12/", "screenshots": [] }),
+        "where the repository's CI deploys the pull request"
+    );
+    assert_eq!(shown["verification"], json!([{ "criterionId": "c1", "result": "pending" }]), "tested from the start");
     assert_eq!(
         work["tests"],
         json!({ "existingPassed": 4, "existingTotal": 4, "criteriaPassed": 1, "criteriaTotal": 1 })

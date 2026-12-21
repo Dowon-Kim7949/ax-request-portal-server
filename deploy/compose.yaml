@@ -39,7 +39,7 @@ services:
       AX_LOGIN_LOCKOUT: ${AX_LOGIN_LOCKOUT:-15m}
       AX_TIME_ZONE: ${AX_TIME_ZONE:-Asia/Seoul}
       AX_AI_PROVIDER: ${AX_AI_PROVIDER:-stub}
-      AX_SCOPE_CHECK: ${AX_SCOPE_CHECK:-true}
+      AX_SCOPE_CHECK: ${AX_SCOPE_CHECK:-false}
       AX_ANTHROPIC_API_KEY: ${AX_ANTHROPIC_API_KEY:-}
       AX_ANTHROPIC_API_KEY_PRECHECK: ${AX_ANTHROPIC_API_KEY_PRECHECK:-}
       AX_ANTHROPIC_API_KEY_REPORT: ${AX_ANTHROPIC_API_KEY_REPORT:-}
@@ -51,6 +51,9 @@ services:
       # Reads repository branches for the project form; read-only, not the runner's.
       AX_GITHUB_READ_TOKEN: ${AX_GITHUB_READ_TOKEN:-}
       AX_GITHUB_API: ${AX_GITHUB_API:-https://api.github.com}
+      # Merges a confirmed request's pull request, which deploys it; the server's alone.
+      AX_GITHUB_MERGE_TOKEN: ${AX_GITHUB_MERGE_TOKEN:-}
+      AX_MERGE_METHOD: ${AX_MERGE_METHOD:-squash}
       # Inside the "uploads" volume below.
       AX_UPLOAD_DIR: /var/lib/ax/uploads
     volumes:
@@ -68,7 +71,7 @@ services:
       dockerfile: deploy/web.Dockerfile
       args:
         # Same commit as contract/SOURCE; scripts/sync-contract.sh updates both.
-        FRONTEND_REF: ${FRONTEND_REF:-3273b5510c4072881f47654b248e58504c88bc2b}
+        FRONTEND_REF: ${FRONTEND_REF:-f8787d13ab2174f1912c2ac81a477e1672a6df1a}
     depends_on:
       - ax-backend
     ports:

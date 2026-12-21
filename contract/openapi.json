@@ -1205,7 +1205,7 @@
     "/requests/{id}/transitions": {
       "post": {
         "operationId": "transitionRequest",
-        "summary": "Move a request through its lifecycle (409 when the transition is not allowed)",
+        "summary": "Move a request through its lifecycle (409 when the transition is not allowed). A developer approving the work on their own request confirms it in the same call (selfConfirm in docs/lifecycle.json).",
         "tags": [
           "requests"
         ],
@@ -1298,7 +1298,7 @@
     "/requests/{id}/verification": {
       "put": {
         "operationId": "saveVerification",
-        "summary": "Save QA checklist progress (requester, while in verification)",
+        "summary": "Save the test checklist while testing the preview (responsible developer, in code_review)",
         "tags": [
           "requests"
         ],
@@ -1376,100 +1376,7 @@
             }
           },
           "409": {
-            "description": "invalid_transition: the request is not in verification",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/requests/{id}/preview-feedback": {
-      "put": {
-        "operationId": "sendPreviewFeedback",
-        "summary": "The requester's reaction to the preview while the change is in code review (advisory; status unchanged)",
-        "tags": [
-          "requests"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PreviewFeedbackInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkRequest"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Validation failed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or invalid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not allowed for this user",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "invalid_transition: there is no preview to react to (only in code review, once the AI made one)",
+            "description": "invalid_transition: the request is not being tested (code_review)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1563,99 +1470,6 @@
           },
           "409": {
             "description": "invalid_transition: the request is done, rejected or cancelled",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/requests/{id}/release": {
-      "put": {
-        "operationId": "updateRelease",
-        "summary": "Set or change the planned release date (responsible developer; 400 when a new date is before today on the head-office calendar)",
-        "tags": [
-          "requests"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReleaseInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkRequest"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Validation failed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or invalid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not allowed for this user",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "invalid_transition: a release is planned only in code_review, verification, changes_requested or release_scheduled",
             "content": {
               "application/json": {
                 "schema": {
@@ -2422,7 +2236,7 @@
     "/releases": {
       "get": {
         "operationId": "releases",
-        "summary": "Planned and past releases grouped by date and project, company-wide for every viewer (schedule:view); cancelled and rejected requests are left out",
+        "summary": "Released requests by the day they were merged, and open ones by their desired date, grouped by date and project, company-wide for every viewer (schedule:view); cancelled and rejected requests are left out",
         "tags": [
           "insights"
         ],
@@ -3886,7 +3700,7 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991,
-            "description": "Open right now and past the desired or scheduled date"
+            "description": "Open right now and past the desired date"
           },
           "done": {
             "type": "integer",
@@ -3939,7 +3753,7 @@
               ]
             }
           },
-          "upcomingReleases": {
+          "dueSoon": {
             "type": "array",
             "items": {
               "type": "object",
@@ -3966,7 +3780,8 @@
                 "projectId",
                 "requestIds"
               ]
-            }
+            },
+            "description": "Open requests whose desired date falls in the next seven days, by date and project"
           },
           "attention": {
             "type": "object",
@@ -4002,7 +3817,7 @@
           "aiBudgetKrw",
           "aiAlertThresholdPct",
           "byProject",
-          "upcomingReleases",
+          "dueSoon",
           "attention"
         ]
       },
@@ -4461,77 +4276,6 @@
           "aiAdvice"
         ]
       },
-      "PreviewFeedback": {
-        "description": "The requester's reaction to the preview. Advisory: the developer still decides on the merge.",
-        "type": "object",
-        "properties": {
-          "at": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-          },
-          "by": {
-            "type": "string"
-          },
-          "verdict": {
-            "$ref": "#/components/schemas/PreviewVerdict"
-          },
-          "note": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "at",
-          "by",
-          "verdict"
-        ]
-      },
-      "PreviewFeedbackInput": {
-        "description": "A change request needs a note so the developer knows what to change.",
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "verdict": {
-                "type": "string",
-                "const": "looks_good"
-              },
-              "note": {
-                "type": "string",
-                "maxLength": 1000
-              }
-            },
-            "required": [
-              "verdict"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "verdict": {
-                "type": "string",
-                "const": "needs_change"
-              },
-              "note": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1000
-              }
-            },
-            "required": [
-              "verdict",
-              "note"
-            ]
-          }
-        ]
-      },
-      "PreviewVerdict": {
-        "type": "string",
-        "enum": [
-          "looks_good",
-          "needs_change"
-        ]
-      },
       "Project": {
         "type": "object",
         "properties": {
@@ -4759,8 +4503,14 @@
             "description": "Absolute http(s) URL"
           },
           "branch": {
-            "description": "Branch the AI reads, works from and opens pull requests into; without one, the repository default branch",
+            "description": "Branch the AI reads, works from and opens pull requests into; without one, the repository default branch. A pull request is merged into it once the requester confirms the result, so it is the branch that deploys to production.",
             "$ref": "#/components/schemas/BranchName"
+          },
+          "previewUrl": {
+            "description": "Where the repository's CI deploys each pull request for testing: an http(s) URL in which {pr} is the pull request number and {branch} its branch, e.g. https://preview.example.com/pr-{pr}/",
+            "type": "string",
+            "maxLength": 500,
+            "pattern": "^https?:\\/\\/\\S+$"
           }
         },
         "required": [
@@ -4921,35 +4671,24 @@
         ]
       },
       "Release": {
+        "description": "The merge that releases the change, made by the backend once the requester confirms the result",
         "type": "object",
         "properties": {
-          "scheduledDate": {
+          "approvedSha": {
+            "description": "Head commit of the merge request the developer approved; the merge goes through only while the head is still this commit",
             "type": "string",
-            "format": "date",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+            "pattern": "^[0-9a-f]{7,64}$"
           },
           "releasedAt": {
+            "description": "When the merge request was merged, which starts the production deploy",
             "type": "string",
             "format": "date-time",
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
           },
-          "note": {
+          "commit": {
+            "description": "The merge commit",
             "type": "string",
-            "maxLength": 500
-          }
-        }
-      },
-      "ReleaseInput": {
-        "type": "object",
-        "properties": {
-          "scheduledDate": {
-            "type": "string",
-            "format": "date",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
-          },
-          "note": {
-            "type": "string",
-            "maxLength": 500
+            "pattern": "^[0-9a-f]{7,64}$"
           }
         }
       },
@@ -5202,7 +4941,7 @@
           "code_review",
           "verification",
           "changes_requested",
-          "release_scheduled",
+          "releasing",
           "done",
           "cancelled"
         ]
@@ -5973,19 +5712,7 @@
             "properties": {
               "event": {
                 "type": "string",
-                "const": "approveMerge"
-              }
-            },
-            "required": [
-              "event"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "event": {
-                "type": "string",
-                "const": "reportIssue"
+                "const": "approveWork"
               },
               "checks": {
                 "type": "array",
@@ -6012,9 +5739,11 @@
                     "criterionId",
                     "result"
                   ]
-                }
+                },
+                "description": "The test result of every acceptance criterion; all of them must pass"
               },
               "note": {
+                "description": "What the developer tells the requester",
                 "type": "string",
                 "maxLength": 2000
               }
@@ -6029,39 +5758,17 @@
             "properties": {
               "event": {
                 "type": "string",
-                "const": "confirmResult"
+                "const": "reportIssue"
               },
-              "checks": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "criterionId": {
-                      "type": "string"
-                    },
-                    "result": {
-                      "type": "string",
-                      "enum": [
-                        "pending",
-                        "passed",
-                        "failed"
-                      ]
-                    },
-                    "note": {
-                      "type": "string",
-                      "maxLength": 1000
-                    }
-                  },
-                  "required": [
-                    "criterionId",
-                    "result"
-                  ]
-                }
+              "note": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
               }
             },
             "required": [
               "event",
-              "checks"
+              "note"
             ]
           },
           {
@@ -6069,7 +5776,7 @@
             "properties": {
               "event": {
                 "type": "string",
-                "const": "markReleased"
+                "const": "confirmResult"
               }
             },
             "required": [
@@ -6184,7 +5891,7 @@
         ]
       },
       "VerificationDraft": {
-        "description": "Saves checklist progress without changing status. Submit with confirmResult / reportIssue.",
+        "description": "Saves the developer's test progress without changing status. Submit with approveWork.",
         "type": "object",
         "properties": {
           "checks": {
@@ -6239,7 +5946,7 @@
         ]
       },
       "WorkPreview": {
-        "description": "What the requester can look at before the merge. Filled by CI or the coding agent; costs no AI.",
+        "description": "Where the developer tests the change before it is merged: the pull request's preview deployment from the project's preview URL. Filled by CI or the coding agent; costs no AI.",
         "type": "object",
         "properties": {
           "url": {
@@ -6431,7 +6138,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CriterionCheck"
-            }
+            },
+            "description": "The developer's test of each acceptance criterion on the preview; reset when a run finishes"
           },
           "release": {
             "$ref": "#/components/schemas/Release"
@@ -6513,11 +6221,6 @@
           },
           "workPhase": {
             "$ref": "#/components/schemas/WorkPhase"
-          },
-          "scheduledDate": {
-            "type": "string",
-            "format": "date",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
           }
         },
         "required": [
@@ -6607,6 +6310,11 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "headSha": {
+                "description": "Commit at the head of the merge request when the run ended",
+                "type": "string",
+                "pattern": "^[0-9a-f]{7,64}$"
               }
             },
             "required": [
@@ -6672,10 +6380,6 @@
           },
           "preview": {
             "$ref": "#/components/schemas/WorkPreview"
-          },
-          "previewFeedback": {
-            "description": "Reset with every new run",
-            "$ref": "#/components/schemas/PreviewFeedback"
           },
           "costKrw": {
             "type": "number",

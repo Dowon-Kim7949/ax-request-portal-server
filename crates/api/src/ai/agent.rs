@@ -141,16 +141,21 @@ pub fn work(answer: &Value, request: &StoredRequest, project: Option<&Project>, 
     let mr = &answer["mergeRequest"];
     let url = mr["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://"));
     if let (Some(number), Some(url)) = (count(&mr["number"]).filter(|n| *n > 0), url) {
-        extra.insert(
-            "mergeRequest".into(),
-            json!({
-                "number": number,
-                "url": url,
-                "filesChanged": count(&mr["filesChanged"]).unwrap_or(0),
-                "additions": count(&mr["additions"]).unwrap_or(0),
-                "deletions": count(&mr["deletions"]).unwrap_or(0),
-            }),
-        );
+        let mut info = json!({
+            "number": number,
+            "url": url,
+            "filesChanged": count(&mr["filesChanged"]).unwrap_or(0),
+            "additions": count(&mr["additions"]).unwrap_or(0),
+            "deletions": count(&mr["deletions"]).unwrap_or(0),
+        });
+        // The commit at the head: the developer's approval names it.
+        let sha = mr["headSha"].as_str().filter(|s| {
+            (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+        if let Some(sha) = sha {
+            info["headSha"] = json!(sha);
+        }
+        extra.insert("mergeRequest".into(), info);
     }
     let t = &answer["tests"];
     if let (Some(ep), Some(et), Some(cp), Some(ct)) = (

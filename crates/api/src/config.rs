@@ -12,7 +12,7 @@
 //! | `AX_LOGIN_LOCKOUT`  | `15m`        | The window they are counted in, and the lockout's length   |
 //! | `AX_TIME_ZONE`    | `Asia/Seoul`   | The business calendar: "today", due dates, monthly totals  |
 //! | `AX_AI_PROVIDER`  | `stub`         | Who writes reports: `stub`, or `anthropic` (Claude)        |
-//! | `AX_SCOPE_CHECK`  | `true`         | The requester confirms the AI's reading before review      |
+//! | `AX_SCOPE_CHECK`  | `false`        | The requester confirms the AI's reading before review      |
 //! | `AX_RUNNER_TOKEN` | unset          | Lets a runner (`ax-api runner`) take the AI jobs (see below) |
 //! | `AX_ANTHROPIC_API_KEY` | unset     | Claude Platform key for every AI task (see below)          |
 //! | `AX_ANTHROPIC_API_KEY_PRECHECK`, `_REPORT`, `_WORK` | unset | A key for one task, used before the one above |
@@ -21,6 +21,8 @@
 //! | `AX_PUBLIC_PATH`  | `/api`         | Where the browser reaches this server, for attachment links |
 //! | `AX_GITHUB_READ_TOKEN` | unset     | Reads a GitHub repository's branches for the project form (Contents: read) |
 //! | `AX_GITHUB_API`   | `https://api.github.com` | GitHub's REST API (GitHub Enterprise: `https://HOST/api/v3`) |
+//! | `AX_GITHUB_MERGE_TOKEN` | unset    | Merges a confirmed request's pull request (Contents and Pull requests: write) |
+//! | `AX_MERGE_METHOD` | `squash`       | How it merges: `squash`, `merge` or `rebase`               |
 //!
 //! The frontend's nginx config proxies `/api/` to this server with a trailing
 //! slash, which strips the prefix, so the default mounts the contract at `/`.
@@ -55,6 +57,7 @@ pub struct Config {
     /// (`/` stays `/`). Attachment links start with it.
     pub public_path: String,
     pub github: GitHubRead,
+    pub merge: GitHubMerge,
 }
 
 /// The default `AX_GITHUB_API`.
@@ -79,6 +82,25 @@ impl Default for GitHubRead {
     }
 }
 
+/// The merge that puts a confirmed request live (`releases`): this server
+/// merges the pull request once the requester confirms. The runner's token
+/// still cannot merge, so the AI never does; this one is the server's alone.
+/// It goes to `AX_GITHUB_API` like the read token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubMerge {
+    /// `AX_GITHUB_MERGE_TOKEN`; without it a confirmation fails with a note
+    /// saying so, and the request goes back to the developer.
+    pub token: Option<Secret>,
+    /// `AX_MERGE_METHOD`: GitHub's `merge_method`.
+    pub method: String,
+}
+
+impl Default for GitHubMerge {
+    fn default() -> Self {
+        Self { token: None, method: "squash".to_owned() }
+    }
+}
+
 /// How the AI's jobs run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSettings {
@@ -87,9 +109,9 @@ pub struct AiSettings {
     /// writes the report (see `ai::claude`). Neither changes code: work runs
     /// need the runner (`runner_token`).
     pub provider: String,
-    /// The frontend's `appConfig.workflow.scopeCheck`: after a feasible or
-    /// conditional report the requester confirms the AI's reading of the
-    /// request (`scope_check`) before a developer reviews it.
+    /// The frontend's `appConfig.workflow.scopeCheck` (off by default): after
+    /// a feasible or conditional report the requester confirms the AI's
+    /// reading of the request (`scope_check`) before a developer reviews it.
     pub scope_check: bool,
     /// Anthropic (Claude Platform) keys.
     pub anthropic: TaskKeys,
@@ -100,7 +122,7 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { provider: "stub".to_owned(), scope_check: true, anthropic: TaskKeys::default(), runner_token: None }
+        Self { provider: "stub".to_owned(), scope_check: false, anthropic: TaskKeys::default(), runner_token: None }
     }
 }
 
@@ -416,8 +438,8 @@ impl Config {
             return Err(ConfigError(format!("AX_AI_PROVIDER must be stub or anthropic, got {provider:?}")));
         }
         let scope_check = match non_empty("AX_SCOPE_CHECK").as_deref() {
-            None | Some("true") => true,
-            Some("false") => false,
+            Some("true") => true,
+            None | Some("false") => false,
             Some(other) => return Err(ConfigError(format!("AX_SCOPE_CHECK must be true or false, got {other:?}"))),
         };
         let secret = |name: &str| non_empty(name).map(Secret);
@@ -458,6 +480,11 @@ impl Config {
             token: secret("AX_GITHUB_READ_TOKEN"),
             api: non_empty("AX_GITHUB_API").unwrap_or_else(|| GITHUB_API.to_owned()).trim_end_matches('/').to_owned(),
         };
+        let method = non_empty("AX_MERGE_METHOD").unwrap_or_else(|| GitHubMerge::default().method);
+        if !["squash", "merge", "rebase"].contains(&method.as_str()) {
+            return Err(ConfigError(format!("AX_MERGE_METHOD must be squash, merge or rebase, got {method:?}")));
+        }
+        let merge = GitHubMerge { token: secret("AX_GITHUB_MERGE_TOKEN"), method };
 
         Ok(Self {
             bind,
@@ -472,6 +499,7 @@ impl Config {
             upload_dir,
             public_path,
             github,
+            merge,
         })
     }
 }
@@ -499,6 +527,8 @@ mod tests {
         assert_eq!(c.time_zone.0, "Asia/Seoul");
         assert_eq!(c.ai, AiSettings::default());
         assert!(!c.ai.anthropic.connected());
+        assert!(!c.ai.scope_check, "off unless asked for");
+        assert!(config(&[("AX_SCOPE_CHECK", "true")]).unwrap().ai.scope_check);
         assert!(!config(&[("AX_SCOPE_CHECK", "false")]).unwrap().ai.scope_check);
         assert!(config(&[("AX_SCOPE_CHECK", "no")]).is_err());
         assert!(config(&[("AX_AI_PROVIDER", "magic")]).is_err());
@@ -508,6 +538,15 @@ mod tests {
         assert_eq!(config(&[("AX_TIME_ZONE", "Europe/Berlin")]).unwrap().time_zone.0, "Europe/Berlin");
         assert_eq!(config(&[("AX_SETUP_LINK_TTL", "2d")]).unwrap().setup_links.ttl, Duration::from_secs(48 * 3600));
         assert!(config(&[("AX_SETUP_LINK_TTL", "soon")]).is_err());
+    }
+
+    #[test]
+    fn merging() {
+        assert_eq!(config(&[]).unwrap().merge, GitHubMerge::default());
+        let c = config(&[("AX_GITHUB_MERGE_TOKEN", " ghp_m "), ("AX_MERGE_METHOD", "rebase")]).unwrap();
+        assert_eq!(c.merge.token, Some(Secret::new("ghp_m")));
+        assert_eq!(c.merge.method, "rebase");
+        assert!(config(&[("AX_MERGE_METHOD", "fast-forward")]).is_err());
     }
 
     #[test]

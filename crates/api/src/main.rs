@@ -102,6 +102,20 @@ async fn serve(config: Config) -> Result<(), BoxError> {
         }
         tracing::info!(provider = %config.ai.provider, "AI worker started");
     }
+    if let Some(pool) = &db {
+        // Merges are this server's, whoever takes the AI's jobs.
+        let merger = ax_api::releases::Merger {
+            http: reqwest::Client::new(),
+            api: config.github.api.clone(),
+            settings: config.merge.clone(),
+        };
+        if merger.settings.token.is_none() {
+            tracing::warn!(
+                "AX_GITHUB_MERGE_TOKEN is not set: a confirmed request is not merged and goes back to its developer"
+            );
+        }
+        ax_api::releases::spawn(pool.clone(), merger);
+    }
     let state = AppState {
         db,
         sessions: config.sessions,

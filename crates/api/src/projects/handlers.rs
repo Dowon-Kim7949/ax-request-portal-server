@@ -29,6 +29,10 @@ const REPOSITORY: Text = ("저장소를 확인해 주세요.", "Check the reposi
 pub(super) const PROVIDER: Text = ("저장소 종류를 확인해 주세요.", "Choose GitLab or GitHub.");
 pub(super) const URL: Text = ("http(s)로 시작하는 전체 주소를 입력해 주세요.", "Must be an absolute http(s) URL");
 const BRANCH: Text = ("브랜치 이름으로 쓸 수 없는 값입니다.", "This is not a valid branch name.");
+const PREVIEW_URL: Text = (
+    "http(s)로 시작하고 빈칸이 없는 500자 이하의 주소를 입력해 주세요.",
+    "Must be an http(s) URL without spaces, up to 500 characters.",
+);
 /// The frontend's `BRANCH_NAME_MAX`.
 pub const BRANCH_NAME_MAX: usize = 200;
 const WIKI_PATH: Text = ("위키 경로를 입력해 주세요.", "Enter the wiki path.");
@@ -64,8 +68,8 @@ pub async fn create(
     let mut tx = db.begin().await.map_err(ApiError::db(lang))?;
     let id: Uuid = sqlx::query_scalar(
         "insert into projects (name, description, icon, repository_provider, repository_url, repository_branch,
-                               wiki_path, targets, rules, active)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                               wiki_path, targets, rules, active, repository_preview_url)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          returning id",
     )
     .bind(&input.name)
@@ -78,6 +82,7 @@ pub async fn create(
     .bind(&input.targets)
     .bind(&input.constraints)
     .bind(input.active)
+    .bind(&input.preview_url)
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::db(lang))?;
@@ -110,7 +115,8 @@ pub async fn update(
     let updated = sqlx::query(
         "update projects
             set name = $2, description = $3, icon = $4, repository_provider = $5, repository_url = $6,
-                repository_branch = $7, wiki_path = $8, targets = $9, rules = $10, active = $11, updated_at = now()
+                repository_branch = $7, wiki_path = $8, targets = $9, rules = $10, active = $11,
+                repository_preview_url = $12, updated_at = now()
           where id = $1",
     )
     .bind(id)
@@ -124,6 +130,7 @@ pub async fn update(
     .bind(&input.targets)
     .bind(&input.constraints)
     .bind(input.active)
+    .bind(&input.preview_url)
     .execute(&mut *tx)
     .await
     .map_err(ApiError::db(lang))?;
@@ -181,6 +188,8 @@ struct ProjectInput {
     url: String,
     /// `None`: the repository's default branch
     branch: Option<String>,
+    /// `None`: no previews
+    preview_url: Option<String>,
     wiki_path: String,
     owner_ids: Vec<String>,
     /// `[{ id, name, wikiDoc? }]`, ids filled in
@@ -197,7 +206,7 @@ impl ProjectInput {
         let description = body
             .required("description", DESCRIPTION, |v| v.as_str().filter(|d| utf16_len(d) <= 300).map(str::to_owned));
         let icon = body.required("icon", ICON, |v| v.as_str().filter(|i| ICONS.contains(i)).map(str::to_owned));
-        let (provider, url, branch) = repository(&mut body);
+        let (provider, url, branch, preview_url) = repository(&mut body);
         let wiki_path = body.required("wikiPath", WIKI_PATH, |v| trimmed(v, None));
         let owner_ids = body.required("ownerIds", OWNERS, |v| {
             let ids: Option<Vec<String>> = v.as_array()?.iter().map(|id| id.as_str().map(str::to_owned)).collect();
@@ -207,14 +216,26 @@ impl ProjectInput {
         let constraints = constraints(&mut body);
         let active = body.required("active", ACTIVE, Value::as_bool);
         body.finish()?;
-        match (name, description, icon, provider, url, branch, wiki_path, owner_ids, targets, constraints, active) {
+        match (
+            name,
+            description,
+            icon,
+            provider,
+            url,
+            branch.zip(preview_url),
+            wiki_path,
+            owner_ids,
+            targets,
+            constraints,
+            active,
+        ) {
             (
                 Some(name),
                 Some(description),
                 Some(icon),
                 Some(provider),
                 Some(url),
-                Some(branch),
+                Some((branch, preview_url)),
                 Some(wiki_path),
                 Some(owner_ids),
                 Some(targets),
@@ -227,6 +248,7 @@ impl ProjectInput {
                 provider,
                 url,
                 branch,
+                preview_url,
                 wiki_path,
                 owner_ids,
                 targets,
@@ -238,12 +260,14 @@ impl ProjectInput {
     }
 }
 
-/// `repository: { provider, url, branch? }`, with nested issue paths like
-/// zod's. The branch is `Some(None)` when it is left out.
-fn repository(body: &mut Body) -> (Option<String>, Option<String>, Option<Option<String>>) {
+/// `repository: { provider, url, branch?, previewUrl? }`, with nested issue
+/// paths like zod's. The branch and the preview URL are `Some(None)` when
+/// they are left out.
+#[allow(clippy::type_complexity)]
+fn repository(body: &mut Body) -> (Option<String>, Option<String>, Option<Option<String>>, Option<Option<String>>) {
     let Some(repo) = body.field("repository").and_then(Value::as_object).cloned() else {
         body.issue("repository", REPOSITORY);
-        return (None, None, None);
+        return (None, None, None, None);
     };
     let provider = repo.get("provider").and_then(Value::as_str).filter(|p| PROVIDERS.contains(p)).map(str::to_owned);
     if provider.is_none() {
@@ -260,7 +284,23 @@ fn repository(body: &mut Body) -> (Option<String>, Option<String>, Option<Option
     if branch.is_none() {
         body.issue("repository.branch", BRANCH);
     }
-    (provider, url, branch)
+    let preview_url = match repo.get("previewUrl") {
+        None => Some(None),
+        Some(v) => v.as_str().and_then(preview_url).map(Some),
+    };
+    if preview_url.is_none() {
+        body.issue("repository.previewUrl", PREVIEW_URL);
+    }
+    (provider, url, branch, preview_url)
+}
+
+/// The contract's `ProjectRepository.previewUrl`, trimmed: `http(s)://` and
+/// no whitespace, at most 500 UTF-16 units.
+pub fn preview_url(value: &str) -> Option<String> {
+    let url = value.trim();
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let ok = !rest.is_empty() && !url.chars().any(char::is_whitespace) && utf16_len(url) <= 500;
+    ok.then(|| url.to_owned())
 }
 
 /// The frontend's `BranchName`, trimmed: a name git accepts as a branch
@@ -443,6 +483,31 @@ mod tests {
     }
 
     #[test]
+    fn preview_urls() {
+        assert_eq!(
+            preview_url(" https://preview.example.com/pr-{pr}/ ").as_deref(),
+            Some("https://preview.example.com/pr-{pr}/")
+        );
+        assert!(preview_url("http://localhost:5173/{branch}").is_some());
+        for bad in ["preview.example.com/pr-{pr}/", "https://", "https://a b", "ftp://x", ""] {
+            assert_eq!(preview_url(bad), None, "{bad:?}");
+        }
+        assert_eq!(preview_url(&format!("https://{}", "a".repeat(493))), None, "over 500");
+
+        let repo = crate::projects::Repository {
+            provider: "github".into(),
+            url: "https://github.com/acme/portal".into(),
+            branch: None,
+            preview_url: Some("https://preview.example.com/pr-{pr}/?b={branch}".into()),
+        };
+        assert_eq!(
+            repo.preview_for(57, "ax/request-1024").as_deref(),
+            Some("https://preview.example.com/pr-57/?b=ax%2Frequest-1024")
+        );
+        assert_eq!(crate::projects::Repository { preview_url: None, ..repo }.preview_for(57, "b"), None);
+    }
+
+    #[test]
     fn checks_the_input_like_zod() {
         let ok = json!({
             "name": "  Portal ", "description": "", "icon": "globe",
@@ -462,7 +527,7 @@ mod tests {
 
         assert_eq!(
             issues(
-                r#"{"repository":{"provider":"svn","url":"x","branch":"a..b"},"ownerIds":[],"targets":[{"id":1}],"constraints":[{"text":""}]}"#
+                r#"{"repository":{"provider":"svn","url":"x","branch":"a..b","previewUrl":"preview.example.com"},"ownerIds":[],"targets":[{"id":1}],"constraints":[{"text":""}]}"#
             ),
             [
                 "name",
@@ -471,6 +536,7 @@ mod tests {
                 "repository.provider",
                 "repository.url",
                 "repository.branch",
+                "repository.previewUrl",
                 "wikiPath",
                 "ownerIds",
                 "targets.0",

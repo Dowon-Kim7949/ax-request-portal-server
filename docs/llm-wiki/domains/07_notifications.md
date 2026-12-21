@@ -2,11 +2,11 @@
 title: Notifications
 tags:
   - llm-wiki
-  - verified
-status: verified
+  - needs-review
+status: needs_review
 doc_type: domain
 project: ax-request-portal-server
-last_updated: 2026-11-23
+last_updated: 2026-12-21
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -18,7 +18,6 @@ evidence:
   - crates/api/src/notifications/mod.rs#symbol:notify
   - crates/api/src/notifications/mod.rs#symbol:notify_status
   - crates/api/src/notifications/mod.rs#symbol:render
-  - crates/api/src/notifications/mod.rs#symbol:readable_date
   - crates/api/src/notifications/mod.rs#symbol:PER_USER_MAX
   - crates/api/src/notifications/handlers.rs#symbol:list
   - crates/api/src/notifications/handlers.rs#symbol:mark_read
@@ -30,19 +29,17 @@ related:
   - docs/llm-wiki/domains/09_ai_jobs.md
 visibility: public
 contains_sensitive_info: false
-reviewed_by: Kim Dowon
-reviewed_at: 2026-11-23
 ---
 
 # Notifications
 
 ## Responsibility
 
-The in-app inbox: notifications created by status changes, preview feedback and release dates; marking them read; and each person's notification settings. Session only — no permission, and everyone sees only their own.
+The in-app inbox: notifications created by status changes; marking them read; and each person's notification settings. Session only — no permission, and everyone sees only their own.
 
 ## Stored as key and parameters
 
-A notification row holds `key` and `params` (JSONB), never rendered text. `render` builds title and body on every read in the reader's `Accept-Language`, so the text follows the language even for notifications received earlier, as in the mock. A title gets a `[#id] ` prefix when it refers to a request. Dates in texts are written for people with `readable_date` (`11월 5일 (목)` / `Thu, Nov 5`). Adding a notification kind means adding its text in both languages to `text`; a key without one shows the key itself as the title.
+A notification row holds `key` and `params` (JSONB), never rendered text. `render` builds title and body on every read in the reader's `Accept-Language`, so the text follows the language even for notifications received earlier, as in the mock. A title gets a `[#id] ` prefix when it refers to a request. Adding a notification kind means adding its text in both languages to `text`; a key without one shows the key itself as the title.
 
 ## Who is told what
 
@@ -55,14 +52,16 @@ A notification row holds `key` and `params` (JSONB), never rendered text. `rende
 | `review` | developers | `scopeApproved` after `approveScope`, else `reportReady` | yes |
 | `reporting` after `provideInfo` | developers | `requesterAnswered` | no |
 | `in_progress` | requester | `workStarted` | no |
-| `code_review` | developers; requester too when a preview exists | `workFinished`; `previewReady` | yes; no |
-| `verification` | requester | `pleaseCheck` (with the criteria count) | yes |
+| `code_review` | developers | `workFinished` (test it on the preview) | yes |
+| `verification` | requester | `pleaseCheck` (with the title: confirming puts it live) | yes |
 | `changes_requested` | developers | `issueReported` | yes |
-| `release_scheduled` | developers | `scheduleRelease` | yes |
-| `done` / `rejected` | requester | `released` / `rejected` | no |
+| `changes_requested` after `releaseFailed` | developers | `releaseFailed` (the reason: the timeline note) | yes |
+| `releasing` | nobody (the merge runs on its own) | — | — |
+| `done` | requester and developers | `released` | no |
+| `rejected` | requester | `rejected` | no |
 | `cancelled` | developers | `cancelled` | no |
 
-Outside status changes: preview feedback tells developers `previewGood` or `previewChange` (action required only for a change), and setting a release date tells the requester `releaseDateSet`. `submitted` and other entries into `reporting` notify no one.
+Only status changes notify. `submitted` and other entries into `reporting` notify no one. On a developer's own request the approval and the confirmation are one call, and only the final status (`releasing`) notifies, so nobody is asked to confirm their own request.
 
 ## Delivery rules
 
@@ -81,9 +80,9 @@ Applied when a notification is created, so changing settings does not touch stor
 ## Evidence
 
 - `crates/api/src/notifications/mod.rs#symbol:notify`, `crates/api/src/notifications/mod.rs#symbol:notify_status`, `crates/api/src/notifications/mod.rs#symbol:PER_USER_MAX` — recipients, delivery rules, cap.
-- `crates/api/src/notifications/mod.rs#symbol:render`, `crates/api/src/notifications/mod.rs#symbol:readable_date` — render on read.
+- `crates/api/src/notifications/mod.rs#symbol:render` — render on read.
 - `crates/api/src/notifications/handlers.rs#symbol:list`, `crates/api/src/notifications/handlers.rs#symbol:mark_read`, `crates/api/src/notifications/handlers.rs#symbol:get_settings`, `crates/api/src/notifications/handlers.rs#symbol:update_settings` — operations.
-- Tests: `crates/api/tests/transitions.rs` (`notifications_are_read_and_follow_settings`); unit tests `readable_dates`, `notifications_read_like_the_mock` in `crates/api/src/notifications/mod.rs`.
+- Tests: `crates/api/tests/transitions.rs` (`notifications_are_read_and_follow_settings`); unit test `notifications_read_like_the_mock` in `crates/api/src/notifications/mod.rs`.
 
 ## Open Questions
 
