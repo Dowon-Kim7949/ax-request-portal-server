@@ -6,7 +6,7 @@ tags:
 status: verified
 doc_type: operations
 project: ax-request-portal-server
-last_updated: 2026-11-27
+last_updated: 2026-12-21
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -32,7 +32,7 @@ related:
 visibility: public
 contains_sensitive_info: false
 reviewed_by: Kim Dowon
-reviewed_at: 2026-11-27
+reviewed_at: 2026-12-21
 ---
 
 # Operations
@@ -51,14 +51,16 @@ Everything comes from environment variables (`deploy/.env`, from `deploy/.env.ex
 | `AX_LOGIN_ATTEMPTS` / `AX_LOGIN_LOCKOUT` | `5` / `15m` | login throttling |
 | `AX_TIME_ZONE` | `Asia/Seoul` | business calendar; checked against PostgreSQL's zone names at start |
 | `AX_AI_PROVIDER` | `stub` | `stub` or `anthropic` (needs a key) for reports; neither changes code — work needs the runner |
-| `AX_SCOPE_CHECK` | `true` | ask the requester to confirm the AI's scope; keep equal to the frontend's `workflow.scopeCheck` |
+| `AX_SCOPE_CHECK` | `false` | ask the requester to confirm the AI's scope; keep equal to the frontend's `workflow.scopeCheck` |
 | `AX_ANTHROPIC_API_KEY` (+ `_PRECHECK`, `_REPORT`, `_WORK`) | unset | secret; per-task keys override the shared one |
 | `AX_RUNNER_TOKEN` | unset | secret, 32+ characters; set it and AI jobs wait for a runner |
 | `AX_DRAFTS_PER_ACCOUNT` | `20` | draft cap; keep equal to the frontend's setting |
 | `AX_UPLOAD_DIR` | `uploads` | attachment storage (the compose volume `uploads`) |
 | `AX_PUBLIC_PATH` | `/api` | path the browser uses to reach this server, for attachment links |
 | `AX_GITHUB_READ_TOKEN` | unset | reads a GitHub repository's branches for the project form; Contents read only, not the runner's token; unset, the form takes a typed branch name |
-| `AX_GITHUB_API` | `https://api.github.com` | GitHub's REST API, for the branch list here and for the runner |
+| `AX_GITHUB_API` | `https://api.github.com` | GitHub's REST API, for the branch list and the merge here, and for the runner |
+| `AX_GITHUB_MERGE_TOKEN` | unset | merges a confirmed request's pull request (Contents and Pull requests write; never the runner's token); unset, a confirmation goes back to the developer unmerged |
+| `AX_MERGE_METHOD` | `squash` | `squash`, `merge` or `rebase`; anything else stops the start |
 
 Runner settings (`AX_RUNNER_SERVER`, `AX_GITHUB_TOKEN`, `AX_GITHUB_API`, `AX_RUNNER_WORKDIR`, `AX_RUNNER_TIMEOUT`, `AX_CLAUDE_BIN`) are in [Runner](domains/11_runner.md). Values that must match the frontend's `appConfig` (time zone, scope check, draft cap) are not checked by code.
 

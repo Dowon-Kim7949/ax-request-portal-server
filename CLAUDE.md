@@ -56,4 +56,4 @@ CI runs fmt, clippy (`-D warnings`), tests, the contract pin check, gitleaks, th
 - Nothing organisation-specific in this repository: no internal hosts or IPs, project or customer names, real request data, keys or passwords. Organisation settings come from configuration.
 - Commits use the GitHub noreply author (`127072329+Dowon-Kim7949@users.noreply.github.com`); check `git config user.email` in every clone.
 - Server text (errors, notifications, AI output) follows `Accept-Language` (`ko` | `en`).
-- The AI never merges, never approves its own wiki edits, and never moves a request past a human checkpoint.
+- The AI never merges, never approves its own wiki edits, and never moves a request past a human checkpoint. Only the server merges (`releases`), after the requester confirms, and only the commit the developer approved.

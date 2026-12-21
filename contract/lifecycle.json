@@ -11,7 +11,7 @@
     "code_review",
     "verification",
     "changes_requested",
-    "release_scheduled",
+    "releasing",
     "done",
     "cancelled"
   ],
@@ -100,7 +100,7 @@
       "to": "in_progress",
       "by": "developer"
     },
-    "approveMerge": {
+    "approveWork": {
       "from": [
         "code_review"
       ],
@@ -118,15 +118,22 @@
       "from": [
         "verification"
       ],
-      "to": "release_scheduled",
+      "to": "releasing",
       "by": "requester"
     },
-    "markReleased": {
+    "released": {
       "from": [
-        "release_scheduled"
+        "releasing"
       ],
       "to": "done",
-      "by": "developer"
+      "by": "system"
+    },
+    "releaseFailed": {
+      "from": [
+        "releasing"
+      ],
+      "to": "changes_requested",
+      "by": "system"
     },
     "cancel": {
       "from": [
@@ -148,21 +155,23 @@
     "reject",
     "runWork",
     "requestRevision",
-    "approveMerge",
+    "approveWork",
     "reportIssue",
     "confirmResult",
-    "markReleased",
     "cancel"
   ],
   "guards": {
-    "criteriaAllPassed": "confirmResult",
-    "criteriaOneFailed": "reportIssue",
+    "criteriaAllPassed": "approveWork",
     "assumptionsUnchecked": "runWork",
     "scopeUnanswered": "approveScope",
-    "scopeRevisionsUsed": "reviseScope",
-    "releaseUnscheduled": "markReleased"
+    "scopeRevisionsUsed": "reviseScope"
   },
   "scopeRevisionsMax": 2,
+  "selfConfirm": {
+    "after": "approveWork",
+    "then": "confirmResult",
+    "description": "Applied right after `after`, in the same operation, when the person who sent it is the requester"
+  },
   "turn": {
     "submitted": "ai",
     "reporting": "ai",
@@ -174,7 +183,7 @@
     "code_review": "developer",
     "verification": "requester",
     "changes_requested": "developer",
-    "release_scheduled": "developer",
+    "releasing": "system",
     "done": "none",
     "cancelled": "none"
   },
@@ -189,7 +198,7 @@
     "code_review": "work",
     "verification": "verification",
     "changes_requested": "work",
-    "release_scheduled": "release",
+    "releasing": "release",
     "done": "done",
     "cancelled": null
   }

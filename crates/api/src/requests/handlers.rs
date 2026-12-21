@@ -292,8 +292,7 @@ pub async fn list(
         "select r.id, r.title, r.project_id, r.type, r.status, r.requester_id, r.assignee_id,
                 {} as created_at, {} as updated_at, to_char(r.desired_date, 'YYYY-MM-DD') as desired_date,
                 r.details->'report'->>'verdict' as verdict,
-                r.details->'work'->>'phase' as work_phase,
-                nullif(r.details->'release'->>'scheduledDate', '') as scheduled_date
+                r.details->'work'->>'phase' as work_phase
            from requests r
           where ($1::uuid is null or r.requester_id = $1)
             and ($2::uuid is null or r.assignee_id = $2
@@ -329,12 +328,8 @@ pub async fn list(
             }
             s.insert("createdAt".into(), json!(row.try_get::<String, _>("created_at")?));
             s.insert("updatedAt".into(), json!(row.try_get::<String, _>("updated_at")?));
-            for (key, column) in [
-                ("desiredDate", "desired_date"),
-                ("verdict", "verdict"),
-                ("workPhase", "work_phase"),
-                ("scheduledDate", "scheduled_date"),
-            ] {
+            for (key, column) in [("desiredDate", "desired_date"), ("verdict", "verdict"), ("workPhase", "work_phase")]
+            {
                 if let Some(value) = row.try_get::<Option<String>, _>(column)? {
                     s.insert(key.into(), json!(value));
                 }

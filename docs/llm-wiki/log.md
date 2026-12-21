@@ -24,6 +24,29 @@ contains_sensitive_info: false
 
 This is an append-only change log. Do not edit existing entries; add new changes at the top.
 
+## 2026-12-21 - Three human steps; the server merges what the requester confirms
+
+- status: needs_review
+- actor: claude-code
+- scope: code, docs
+- changed:
+  - contract/ (pinned to the frontend's f8787d1), deploy/compose.yaml (`FRONTEND_REF`, `AX_SCOPE_CHECK` default, `AX_GITHUB_MERGE_TOKEN`, `AX_MERGE_METHOD`), deploy/.env.example
+  - crates/api/src/requests/ (`lifecycle`: `releasing`, `approveWork`, `released`, `releaseFailed`, `SELF_CONFIRM`, turn `system`; `transitions`, `commands`, `actions`, `errors`, `handlers`), crates/api/src/releases.rs (new: the merge queue and worker), crates/api/migrations/20261221000000_releasing.sql
+  - crates/api/src/ai/jobs.rs, ai/agent.rs (test checklist reset, preview from the project, `headSha` kept), runner/github.rs, runner/mod.rs (`headSha`, the pull request's body), projects/ (`repository.previewUrl`), notifications/mod.rs, dashboard.rs (`dueSoon`, wanted-by dates), config.rs, main.rs, implemented.rs, routes.rs (`sendPreviewFeedback`, `updateRelease` gone: 45 operations)
+  - tests: crates/api/tests/releases.rs (new), transitions.rs, dashboard.rs, runner.rs, ai.rs
+  - README.md, CLAUDE.md (the merge rule)
+  - docs/llm-wiki: domains/05_lifecycle (rewritten), 00_overview, 03_projects, 07_notifications, 08_dashboard_releases, 09_ai_jobs, 11_runner, 12_platform, ARCHITECTURE_CONVENTIONS, DATA_MODEL, DOMAIN_FEATURES, GLOSSARY, OPERATIONS, SECURITY
+  - docs/llm-wiki: domains/04_requests, API_CONTRACTS (status only)
+- summary:
+  - The port follows the frontend's lifecycle: the developer approves the work, tests every criterion on the pull request's preview and approves (`approveWork`, pinning `release.approvedSha`), and the requester confirms (`confirmResult` → `releasing`). On a developer's own request the approval confirms it in the same transaction.
+  - A worker in the server merges the pull request of a `releasing` request with its own token (`AX_GITHUB_MERGE_TOKEN`), naming the approved commit, and applies `released` or `releaseFailed` with the reason. It is apart from the AI's jobs, so a runner never merges.
+  - A run's preview comes from the project's `repository.previewUrl`; the release date, the requester's preview feedback and the requester's checklist are gone. The scope check is off by default.
+- evidence:
+  - crates/api/src/requests/lifecycle.rs, crates/api/src/releases.rs, crates/api/tests/releases.rs, crates/api/tests/transitions.rs
+- caveats:
+  - The merge has run only against a fake GitHub in the tests.
+  - The runner does not wait for the repository's CI before the developer tests; the preview may not be deployed yet when the run ends.
+
 ## 2026-12-11 - One record of the real runs
 
 - status: needs_review

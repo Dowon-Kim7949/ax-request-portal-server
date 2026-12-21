@@ -6,7 +6,7 @@ tags:
 status: verified
 doc_type: domain_overview
 project: ax-request-portal-server
-last_updated: 2026-11-27
+last_updated: 2026-12-21
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -21,12 +21,12 @@ related:
 visibility: public
 contains_sensitive_info: false
 reviewed_by: Kim Dowon
-reviewed_at: 2026-11-27
+reviewed_at: 2026-12-21
 ---
 
 # Domain Features
 
-What the server does, by who uses it. Details and evidence are in the domain documents; the operation names are the contract's `operationId`s (all 47 are implemented, `implemented::IMPLEMENTED`).
+What the server does, by who uses it. Details and evidence are in the domain documents; the operation names are the contract's `operationId`s (all 45 are implemented, `implemented::IMPLEMENTED`).
 
 ## Everyone signed in
 
@@ -38,12 +38,12 @@ What the server does, by who uses it. Details and evidence are in the domain doc
 
 - Save, continue and delete drafts; upload attachments (`listDrafts`, `createDraft`, `getDraft`, `updateDraft`, `deleteDraft`, `uploadAttachment`) — [Drafts and Attachments](domains/06_drafts_attachments.md).
 - Precheck a draft and file it; read and list their requests (`precheckRequest`, `createRequest`, `getRequest`, `listRequests`) — [Requests](domains/04_requests.md).
-- Confirm the AI's scope, answer questions, cancel, check the result against the acceptance criteria, react to a preview (`transitionRequest`, `saveVerification`, `sendPreviewFeedback`) — [Lifecycle](domains/05_lifecycle.md).
+- Answer questions, cancel, confirm the result the developer tested (which merges it and puts it live) or report a problem, confirm the AI's scope when the optional check is on (`transitionRequest`) — [Lifecycle](domains/05_lifecycle.md).
 - See the release schedule (`releases`) — [Dashboard and Releases](domains/08_dashboard_releases.md).
 
 ## Developers
 
-- Work the requests they are responsible for: ask, reject, run AI work, request revisions, approve the merge, schedule and mark the release (`transitionRequest`, `updateRelease`), record regression results (`updateRegression`, `regressionQueue`) — [Lifecycle](domains/05_lifecycle.md).
+- Work the requests they are responsible for: ask, reject, run AI work, request revisions, test every criterion on the pull request's preview and approve (`transitionRequest`, `saveVerification`; on their own request the approval puts it live), record regression results (`updateRegression`, `regressionQueue`) — [Lifecycle](domains/05_lifecycle.md).
 
 ## Executives
 
@@ -61,7 +61,8 @@ What the server does, by who uses it. Details and evidence are in the domain doc
 
 ## The AI (no API of its own)
 
-- Writes feasibility reports and does the work on a branch through jobs; it never sends a person's event — [AI Jobs](domains/09_ai_jobs.md), [Runner](domains/11_runner.md).
+- Writes feasibility reports and does the work on a branch through jobs; it never sends a person's event and never merges — [AI Jobs](domains/09_ai_jobs.md), [Runner](domains/11_runner.md).
+- The server itself merges a confirmed request's pull request (the commit the developer approved) and records it live, or hands it back with the reason — [Lifecycle](domains/05_lifecycle.md#the-release).
 
 ## Evidence
 

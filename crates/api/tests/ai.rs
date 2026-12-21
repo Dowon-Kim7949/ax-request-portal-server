@@ -215,14 +215,15 @@ impl Provider for Feasible {
 #[sqlx::test(migrator = "ax_api::db::MIGRATOR")]
 async fn a_feasible_report_asks_the_requester_first(pool: PgPool) {
     let w = world(&pool, "en").await;
-    run_pending(&pool, &Feasible, &settings()).await.unwrap();
+    // With the scope check on (it is off by default).
+    run_pending(&pool, &Feasible, &AiSettings { scope_check: true, ..settings() }).await.unwrap();
     let request = get(&pool, &w.requester).await;
     assert_eq!(request["status"], "scope_check");
     assert_eq!(request["scope"]["proposal"]["revision"], 1);
     assert_eq!(request["timeline"].as_array().unwrap().last().unwrap()["event"], "scopeReady");
     assert_eq!(inbox(&pool, &w.requester).await[0]["title"], "[#1] Please confirm the scope");
 
-    // Without the scope check, the same report goes straight to the developer.
+    // Without it, the same report goes straight to the developer.
     let (status, _) = send(
         &pool,
         "POST",
@@ -233,7 +234,7 @@ async fn a_feasible_report_asks_the_requester_first(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    run_pending(&pool, &Feasible, &AiSettings { scope_check: false, ..settings() }).await.unwrap();
+    run_pending(&pool, &Feasible, &settings()).await.unwrap();
     let request = get(&pool, &w.requester).await;
     assert_eq!((&request["status"], &request["report"]["revision"]), (&json!("review"), &json!(2)));
 }

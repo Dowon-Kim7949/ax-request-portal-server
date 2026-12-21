@@ -6,7 +6,7 @@ tags:
 status: verified
 doc_type: security
 project: ax-request-portal-server
-last_updated: 2026-11-27
+last_updated: 2026-12-21
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -32,7 +32,7 @@ related:
 visibility: public
 contains_sensitive_info: false
 reviewed_by: Kim Dowon
-reviewed_at: 2026-11-27
+reviewed_at: 2026-12-21
 ---
 
 # Security
@@ -61,7 +61,7 @@ Uploads are not type-checked; serving is: only `INLINE_TYPES` (images and PDF) o
 
 ## The AI and the runner
 
-- The AI cannot send a person's lifecycle event, so it cannot approve scope, merge, results or releases ([Lifecycle](domains/05_lifecycle.md#human-checkpoints)).
+- The AI cannot send a person's lifecycle event, so it cannot approve scope, the work or a result ([Lifecycle](domains/05_lifecycle.md#human-checkpoints)). It cannot merge either: the runner's token should not be able to, and the only merge call is the server's (`releases`), made after the requester's confirmation with its own token (`AX_GITHUB_MERGE_TOKEN`) and naming the commit the developer approved, so GitHub refuses anything pushed since. Branch protection on the project's branch should require the CI checks, so a failing build is not merged either.
 - Runner calls need `AX_RUNNER_TOKEN` (compared as digests) and a live claim; without the token the routes do not exist (`404`).
 - Report runs are read-only (`dontAsk`, editing and shell tools disallowed). Work runs may edit and run commands inside the clone (`bypassPermissions`, web tools disallowed) but receive no git credentials: the runner injects them per git command and masks them in errors. Before the agent runs, a dry-run push checks that the token may push; a refused token fails the job without retry. There is no merge call; the GitHub token should hold only Contents and Pull requests write, with the default branch protected. Wiki pages the agent changes go back to `needs_review` ([Runner](domains/11_runner.md)).
 - Whoever holds the runner token is trusted: the server accepts the runner's evidence (which wiki pages are verified) as given.

@@ -108,21 +108,42 @@ async fn months_follow_the_business_calendar(pool: PgPool) {
     assert_eq!(now["month"].as_str().map(str::len), Some(7));
 }
 
+/// Sets request `id`'s wanted-by date.
+async fn wanted(pool: &PgPool, id: i64, date: &str) {
+    sqlx::query("update requests set desired_date = $2::date where id = $1")
+        .bind(id)
+        .bind(date)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 #[sqlx::test(migrator = "ax_api::db::MIGRATOR")]
-async fn open_work_delays_and_the_weeks_releases(pool: PgPool) {
-    let w = world(&pool, 4).await;
+async fn open_work_delays_and_what_is_wanted_this_week(pool: PgPool) {
+    let w = world(&pool, 5).await;
     let (soon, later, yesterday) = (in_days(&pool, 3).await, in_days(&pool, 10).await, in_days(&pool, -1).await);
-    sqlx::query("update requests set desired_date = '2000-01-01' where id = 1").execute(&pool).await.unwrap();
-    date(&pool, 1, "review", "2020-11-01T00:00:00Z", json!({})).await;
-    date(&pool, 2, "release_scheduled", "2020-11-01T00:00:00Z", json!({ "scheduledDate": soon })).await;
-    date(&pool, 3, "release_scheduled", "2020-11-01T00:00:00Z", json!({ "scheduledDate": later })).await;
-    date(&pool, 4, "info_needed", "2020-11-01T00:00:00Z", json!({ "scheduledDate": yesterday })).await;
+    for (id, status, date) in [
+        (1, "review", "2000-01-01"),
+        (2, "code_review", soon.as_str()),
+        (3, "verification", later.as_str()),
+        (4, "info_needed", yesterday.as_str()),
+        // Going live right now: not late, whatever the date.
+        (5, "releasing", yesterday.as_str()),
+    ] {
+        wanted(&pool, id, date).await;
+        sqlx::query("update requests set status = $2 where id = $1")
+            .bind(id)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 
     let (_, s) = summary(&pool, &w.executive, "?month=2020-11").await;
-    assert_eq!(s["inProgress"], 4);
+    assert_eq!(s["inProgress"], 5);
     assert_eq!(s["delayed"], 2);
     assert_eq!(s["attention"], json!({ "infoNeeded": 1, "delayedRequestIds": [1, 4] }));
-    assert_eq!(s["upcomingReleases"], json!([{ "date": soon, "projectId": w.project, "requestIds": [2] }]));
+    assert_eq!(s["dueSoon"], json!([{ "date": soon, "projectId": w.project, "requestIds": [2] }]));
 }
 
 #[sqlx::test(migrator = "ax_api::db::MIGRATOR")]
@@ -136,23 +157,20 @@ async fn who_sees_the_summary(pool: PgPool) {
     }
     let (_, s) = summary(&pool, &w.executive, "?month=2020-11").await;
     assert_eq!(s["byProject"], json!([{ "projectId": w.project, "done": 0, "inProgress": 0 }]));
-    assert_eq!((&s["upcomingReleases"], &s["attention"]["delayedRequestIds"]), (&json!([]), &json!([])));
+    assert_eq!((&s["dueSoon"], &s["attention"]["delayedRequestIds"]), (&json!([]), &json!([])));
 }
 
 #[sqlx::test(migrator = "ax_api::db::MIGRATOR")]
-async fn the_release_schedule(pool: PgPool) {
+async fn the_schedule(pool: PgPool) {
     let w = world(&pool, 4).await;
-    // Live on 1 Nov in Seoul (31 Oct in UTC): the release day wins over the plan.
-    date(
-        &pool,
-        1,
-        "done",
-        "2020-10-01T00:00:00Z",
-        json!({ "scheduledDate": "2020-11-05", "releasedAt": "2020-10-31T23:30:00.000Z" }),
-    )
-    .await;
-    date(&pool, 2, "code_review", "2020-10-01T00:00:00Z", json!({ "scheduledDate": "2020-11-01" })).await;
-    date(&pool, 3, "cancelled", "2020-10-01T00:00:00Z", json!({ "scheduledDate": "2020-11-01" })).await;
+    // Live on 1 Nov in Seoul (31 Oct in UTC): the day it went live wins over the one it was wanted by.
+    date(&pool, 1, "done", "2020-10-01T00:00:00Z", json!({ "releasedAt": "2020-10-31T23:30:00.000Z" })).await;
+    wanted(&pool, 1, "2020-11-05").await;
+    // Open ones sit on the day they are wanted by; cancelled ones are left out.
+    date(&pool, 2, "code_review", "2020-10-01T00:00:00Z", json!({})).await;
+    wanted(&pool, 2, "2020-11-01").await;
+    date(&pool, 3, "cancelled", "2020-10-01T00:00:00Z", json!({})).await;
+    wanted(&pool, 3, "2020-11-01").await;
     date(&pool, 4, "review", "2020-10-01T00:00:00Z", json!({})).await;
 
     let get = |token: String, query: &'static str| {

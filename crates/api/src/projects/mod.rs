@@ -4,7 +4,8 @@
 //! Owners are kept in order in `project_owners` (a new request goes to the
 //! first one); change targets and the rules to keep are JSONB lists in the
 //! contract's shape, with ids the server gives and never changes. The
-//! repository may name the branch the AI works from (`repository_branch`).
+//! repository may name the branch the AI works from (`repository_branch`) and
+//! where its CI deploys each pull request (`repository_preview_url`).
 
 pub mod branches;
 pub mod handlers;
@@ -41,6 +42,21 @@ pub struct Repository {
     /// The branch the AI works from; `None` = the repository's default branch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Where the repository's CI deploys each pull request, `{pr}` and
+    /// `{branch}` to fill in; the developer tests the change there.
+    #[serde(rename = "previewUrl", skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+}
+
+impl Repository {
+    /// The preview of pull request `pr` from `branch`, when the project names
+    /// where previews are (the frontend mock's `previewUrlFor`).
+    pub fn preview_for(&self, pr: u64, branch: &str) -> Option<String> {
+        let branch: String = url::form_urlencoded::byte_serialize(branch.as_bytes()).collect();
+        // encodeURIComponent leaves a space as %20, not +.
+        let branch = branch.replace('+', "%20");
+        Some(self.preview_url.as_deref()?.replace("{pr}", &pr.to_string()).replace("{branch}", &branch))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -55,7 +71,7 @@ pub struct WikiStats {
 /// Columns of a project row, owners in order; `wiki_synced_at` is RFC 3339 in UTC.
 pub const SELECT: &str = r#"
     select p.id, p.name, p.description, p.icon, p.repository_provider, p.repository_url,
-           p.repository_branch, p.wiki_path,
+           p.repository_branch, p.repository_preview_url, p.wiki_path,
            p.wiki_verified_docs, p.wiki_total_docs,
            to_char(p.wiki_synced_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as wiki_synced_at,
            p.targets, p.rules, p.active,
@@ -79,6 +95,7 @@ impl Project {
                 provider: row.try_get("repository_provider")?,
                 url: row.try_get("repository_url")?,
                 branch: row.try_get("repository_branch")?,
+                preview_url: row.try_get("repository_preview_url")?,
             },
             wiki_path: row.try_get("wiki_path")?,
             wiki_stats: WikiStats {

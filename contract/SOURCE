@@ -1,4 +1,4 @@
 repo=https://github.com/Dowon-Kim7949/ax-request-portal
-commit=3273b5510c4072881f47654b248e58504c88bc2b
+commit=f8787d13ab2174f1912c2ac81a477e1672a6df1a
 path=docs/openapi.json
 path=docs/lifecycle.json

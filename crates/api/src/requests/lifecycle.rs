@@ -1,10 +1,18 @@
 //! The request lifecycle: statuses, events and who may send them, ported from
 //! the frontend's `src/domain/lifecycle.ts`.
 //!
-//! The table-shaped part (statuses, transitions, guards by event, turns and
-//! stages) is checked against `contract/lifecycle.json`, which the frontend
-//! generates from the same source and the contract sync pins with
-//! `openapi.json`. A change there fails the tests here until the port follows.
+//! People act three times: the developer approves the work (`runWork`), tests
+//! it on the merge request's preview (`approveWork`), and the requester
+//! confirms the result (`confirmResult`). The confirmation leaves the request
+//! `releasing`, where this server merges the merge request (`releases`) and
+//! applies `released` or `releaseFailed`. On a developer's own request the
+//! approval confirms it too ([`SELF_CONFIRM`]).
+//!
+//! The table-shaped part (statuses, transitions, guards by event, the chained
+//! confirmation, turns and stages) is checked against `contract/lifecycle.json`,
+//! which the frontend generates from the same source and the contract sync
+//! pins with `openapi.json`. A change there fails the tests here until the
+//! port follows.
 
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +30,7 @@ pub enum Status {
     CodeReview,
     Verification,
     ChangesRequested,
-    ReleaseScheduled,
+    Releasing,
     Done,
     Cancelled,
 }
@@ -42,6 +50,8 @@ pub enum Turn {
     Requester,
     Developer,
     Ai,
+    /// This server: the merge while `releasing`.
+    System,
     None,
 }
 
@@ -72,10 +82,11 @@ pub enum Event {
     RunWork,
     WorkFinished,
     RequestRevision,
-    ApproveMerge,
+    ApproveWork,
     ReportIssue,
     ConfirmResult,
-    MarkReleased,
+    Released,
+    ReleaseFailed,
     Cancel,
 }
 
@@ -91,15 +102,19 @@ pub struct Rule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guard {
     CriteriaAllPassed,
-    CriteriaOneFailed,
     AssumptionsUnchecked,
     ScopeUnanswered,
     ScopeRevisionsUsed,
-    ReleaseUnscheduled,
 }
 
 /// How often the requester may send the scope back for rewriting.
 pub const SCOPE_REVISIONS_MAX: usize = 2;
+
+/// The event applied right after another, for the same person, in the same
+/// operation, when that person is the requester: a developer approving the
+/// work on their own request has nobody else to ask (the frontend's
+/// `SELF_CONFIRM`).
+pub const SELF_CONFIRM: (Event, Event) = (Event::ApproveWork, Event::ConfirmResult);
 
 impl Status {
     pub const ALL: [Self; 13] = [
@@ -113,7 +128,7 @@ impl Status {
         Self::CodeReview,
         Self::Verification,
         Self::ChangesRequested,
-        Self::ReleaseScheduled,
+        Self::Releasing,
         Self::Done,
         Self::Cancelled,
     ];
@@ -130,7 +145,7 @@ impl Status {
             Self::CodeReview => "code_review",
             Self::Verification => "verification",
             Self::ChangesRequested => "changes_requested",
-            Self::ReleaseScheduled => "release_scheduled",
+            Self::Releasing => "releasing",
             Self::Done => "done",
             Self::Cancelled => "cancelled",
         }
@@ -149,7 +164,8 @@ impl Status {
         match self {
             Self::Submitted | Self::Reporting | Self::InProgress => Turn::Ai,
             Self::ScopeCheck | Self::InfoNeeded | Self::Verification => Turn::Requester,
-            Self::Review | Self::CodeReview | Self::ChangesRequested | Self::ReleaseScheduled => Turn::Developer,
+            Self::Review | Self::CodeReview | Self::ChangesRequested => Turn::Developer,
+            Self::Releasing => Turn::System,
             Self::Rejected | Self::Done | Self::Cancelled => Turn::None,
         }
     }
@@ -161,7 +177,7 @@ impl Status {
             Self::ScopeCheck | Self::Review | Self::InfoNeeded | Self::Rejected => Stage::Review,
             Self::InProgress | Self::CodeReview | Self::ChangesRequested => Stage::Work,
             Self::Verification => Stage::Verification,
-            Self::ReleaseScheduled => Stage::Release,
+            Self::Releasing => Stage::Release,
             Self::Done => Stage::Done,
             Self::Cancelled => return None,
         })
@@ -169,7 +185,7 @@ impl Status {
 }
 
 impl Event {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::StartReport,
         Self::ReportReady,
         Self::ScopeReady,
@@ -181,10 +197,11 @@ impl Event {
         Self::RunWork,
         Self::WorkFinished,
         Self::RequestRevision,
-        Self::ApproveMerge,
+        Self::ApproveWork,
         Self::ReportIssue,
         Self::ConfirmResult,
-        Self::MarkReleased,
+        Self::Released,
+        Self::ReleaseFailed,
         Self::Cancel,
     ];
 
@@ -201,10 +218,11 @@ impl Event {
             Self::RunWork => "runWork",
             Self::WorkFinished => "workFinished",
             Self::RequestRevision => "requestRevision",
-            Self::ApproveMerge => "approveMerge",
+            Self::ApproveWork => "approveWork",
             Self::ReportIssue => "reportIssue",
             Self::ConfirmResult => "confirmResult",
-            Self::MarkReleased => "markReleased",
+            Self::Released => "released",
+            Self::ReleaseFailed => "releaseFailed",
             Self::Cancel => "cancel",
         }
     }
@@ -228,10 +246,11 @@ impl Event {
             Self::RunWork => (&[Review, ChangesRequested], InProgress, Party::Developer),
             Self::WorkFinished => (&[InProgress], CodeReview, Party::Ai),
             Self::RequestRevision => (&[CodeReview], InProgress, Party::Developer),
-            Self::ApproveMerge => (&[CodeReview], Verification, Party::Developer),
+            Self::ApproveWork => (&[CodeReview], Verification, Party::Developer),
             Self::ReportIssue => (&[Verification], ChangesRequested, Party::Requester),
-            Self::ConfirmResult => (&[Verification], ReleaseScheduled, Party::Requester),
-            Self::MarkReleased => (&[ReleaseScheduled], Done, Party::Developer),
+            Self::ConfirmResult => (&[Verification], Releasing, Party::Requester),
+            Self::Released => (&[Releasing], Done, Party::System),
+            Self::ReleaseFailed => (&[Releasing], ChangesRequested, Party::System),
             Self::Cancel => (&[Submitted, Reporting, ScopeCheck, Review, InfoNeeded], Cancelled, Party::Requester),
         };
         Rule { from, to, by }
@@ -250,35 +269,25 @@ impl Event {
 }
 
 impl Guard {
-    pub const ALL: [Self; 6] = [
-        Self::CriteriaAllPassed,
-        Self::CriteriaOneFailed,
-        Self::AssumptionsUnchecked,
-        Self::ScopeUnanswered,
-        Self::ScopeRevisionsUsed,
-        Self::ReleaseUnscheduled,
-    ];
+    pub const ALL: [Self; 4] =
+        [Self::CriteriaAllPassed, Self::AssumptionsUnchecked, Self::ScopeUnanswered, Self::ScopeRevisionsUsed];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::CriteriaAllPassed => "criteriaAllPassed",
-            Self::CriteriaOneFailed => "criteriaOneFailed",
             Self::AssumptionsUnchecked => "assumptionsUnchecked",
             Self::ScopeUnanswered => "scopeUnanswered",
             Self::ScopeRevisionsUsed => "scopeRevisionsUsed",
-            Self::ReleaseUnscheduled => "releaseUnscheduled",
         }
     }
 
     /// The event whose transition the guard checks (the frontend's `GUARD_EVENTS`).
     pub const fn event(self) -> Event {
         match self {
-            Self::CriteriaAllPassed => Event::ConfirmResult,
-            Self::CriteriaOneFailed => Event::ReportIssue,
+            Self::CriteriaAllPassed => Event::ApproveWork,
             Self::AssumptionsUnchecked => Event::RunWork,
             Self::ScopeUnanswered => Event::ApproveScope,
             Self::ScopeRevisionsUsed => Event::ReviseScope,
-            Self::ReleaseUnscheduled => Event::MarkReleased,
         }
     }
 }
@@ -300,6 +309,7 @@ impl Turn {
             Self::Requester => "requester",
             Self::Developer => "developer",
             Self::Ai => "ai",
+            Self::System => "system",
             Self::None => "none",
         }
     }
@@ -381,6 +391,13 @@ mod tests {
             Guard::ALL.iter().map(|g| (g.as_str().to_owned(), Value::from(g.event().as_str()))).collect();
         assert_eq!(doc()["guards"], Value::Object(guards));
         assert_eq!(doc()["scopeRevisionsMax"], SCOPE_REVISIONS_MAX);
+        assert_eq!(doc()["selfConfirm"]["after"], SELF_CONFIRM.0.as_str());
+        assert_eq!(doc()["selfConfirm"]["then"], SELF_CONFIRM.1.as_str());
+        assert_eq!(
+            SELF_CONFIRM.0.rule().to,
+            SELF_CONFIRM.1.rule().from[0],
+            "the chained event leaves where the first ends"
+        );
     }
 
     #[test]
@@ -397,11 +414,40 @@ mod tests {
 
     #[test]
     fn the_ai_never_sends_a_persons_event() {
-        for event in [Event::StartReport, Event::ReportReady, Event::ScopeReady, Event::WorkFinished] {
+        for event in [
+            Event::StartReport,
+            Event::ReportReady,
+            Event::ScopeReady,
+            Event::WorkFinished,
+            Event::Released,
+            Event::ReleaseFailed,
+        ] {
             assert!(!event.is_user_event(), "{}", event.as_str());
         }
-        assert!(Event::ApproveMerge.is_user_event());
+        assert!(Event::ApproveWork.is_user_event());
         assert!(Event::RunWork.allowed_from(Status::ChangesRequested));
-        assert!(!Event::ApproveMerge.allowed_from(Status::InProgress));
+        assert!(!Event::ApproveWork.allowed_from(Status::InProgress));
+    }
+
+    #[test]
+    fn people_act_three_times_on_the_way_to_done() {
+        let path = [
+            Event::StartReport,
+            Event::ReportReady,
+            Event::RunWork,
+            Event::WorkFinished,
+            Event::ApproveWork,
+            Event::ConfirmResult,
+            Event::Released,
+        ];
+        let mut status = Status::Submitted;
+        for event in path {
+            assert!(event.allowed_from(status), "{} from {}", event.as_str(), status.as_str());
+            status = event.rule().to;
+        }
+        assert_eq!(status, Status::Done);
+        let people: Vec<Event> = path.into_iter().filter(|e| e.is_user_event()).collect();
+        assert_eq!(people, [Event::RunWork, Event::ApproveWork, Event::ConfirmResult]);
+        assert_eq!(Status::Releasing.turn(), Turn::System);
     }
 }

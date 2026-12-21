@@ -1,17 +1,15 @@
-//! The contract's `TransitionCommand` (the twelve events a person may send),
-//! `VerificationDraft`, `PreviewFeedbackInput`, `RegressionUpdate` and
-//! `ReleaseInput`, checked like their zod schemas. AI and system events are
-//! not accepted from clients: they fail on `event`.
+//! The contract's `TransitionCommand` (the eleven events a person may send),
+//! `VerificationDraft` and `RegressionUpdate`, checked like their zod schemas.
+//! AI and system events are not accepted from clients: they fail on `event`.
 
 use serde_json::{Value, json};
 
-use super::draft::is_iso_date;
 use super::lifecycle::Event;
 use crate::body::{Body, Text, utf16_len};
 use crate::error::ApiError;
 use crate::lang::Lang;
 
-/// One acceptance criterion's result, as the requester marked it.
+/// One acceptance criterion's result, as the developer marked it on the preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     pub criterion_id: String,
@@ -32,18 +30,42 @@ impl Check {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    RequestInfo { questions: Vec<String> },
-    ProvideInfo { answer: String },
-    ApproveScope { choices: Vec<(String, String)>, note: Option<String> },
-    ReviseScope { note: String },
-    Reject { reason: String },
-    RunWork { instructions: Option<String>, checked_assumptions: Option<Vec<String>> },
-    RequestRevision { note: String },
-    ApproveMerge,
-    ReportIssue { checks: Vec<Check>, note: Option<String> },
-    ConfirmResult { checks: Vec<Check> },
-    MarkReleased,
-    Cancel { reason: Option<String> },
+    RequestInfo {
+        questions: Vec<String>,
+    },
+    ProvideInfo {
+        answer: String,
+    },
+    ApproveScope {
+        choices: Vec<(String, String)>,
+        note: Option<String>,
+    },
+    ReviseScope {
+        note: String,
+    },
+    Reject {
+        reason: String,
+    },
+    RunWork {
+        instructions: Option<String>,
+        checked_assumptions: Option<Vec<String>>,
+    },
+    RequestRevision {
+        note: String,
+    },
+    /// The developer's test: every criterion's result on the preview, and a
+    /// note for the requester.
+    ApproveWork {
+        checks: Vec<Check>,
+        note: Option<String>,
+    },
+    ReportIssue {
+        note: String,
+    },
+    ConfirmResult,
+    Cancel {
+        reason: Option<String>,
+    },
 }
 
 impl Command {
@@ -56,10 +78,9 @@ impl Command {
             Self::Reject { .. } => Event::Reject,
             Self::RunWork { .. } => Event::RunWork,
             Self::RequestRevision { .. } => Event::RequestRevision,
-            Self::ApproveMerge => Event::ApproveMerge,
+            Self::ApproveWork { .. } => Event::ApproveWork,
             Self::ReportIssue { .. } => Event::ReportIssue,
-            Self::ConfirmResult { .. } => Event::ConfirmResult,
-            Self::MarkReleased => Event::MarkReleased,
+            Self::ConfirmResult => Event::ConfirmResult,
             Self::Cancel { .. } => Event::Cancel,
         }
     }
@@ -69,12 +90,14 @@ impl Command {
         let note = match self {
             Self::RequestInfo { questions } => Some(questions.join("\n")),
             Self::ProvideInfo { answer } => Some(answer.clone()),
-            Self::ApproveScope { note, .. } | Self::ReportIssue { note, .. } => note.clone(),
-            Self::ReviseScope { note } | Self::RequestRevision { note } => Some(note.clone()),
+            Self::ApproveScope { note, .. } | Self::ApproveWork { note, .. } => note.clone(),
+            Self::ReviseScope { note } | Self::RequestRevision { note } | Self::ReportIssue { note } => {
+                Some(note.clone())
+            }
             Self::Reject { reason } => Some(reason.clone()),
             Self::Cancel { reason } => reason.clone(),
             Self::RunWork { instructions, .. } => instructions.clone(),
-            Self::ApproveMerge | Self::ConfirmResult { .. } | Self::MarkReleased => None,
+            Self::ConfirmResult => None,
         };
         note.filter(|n| !n.is_empty())
     }
@@ -122,18 +145,24 @@ impl Command {
             Event::RequestRevision => {
                 body.required("note", NOTE_2000, trimmed_between(1, 2000)).map(|note| Self::RequestRevision { note })
             }
-            Event::ApproveMerge => Some(Self::ApproveMerge),
-            Event::ReportIssue => {
+            Event::ApproveWork => {
                 let checks = checks(&mut body);
                 let note = optional(&mut body, "note", MAX_2000, trimmed_between(0, 2000));
-                checks.zip(note).map(|(checks, note)| Self::ReportIssue { checks, note })
+                checks.zip(note).map(|(checks, note)| Self::ApproveWork { checks, note })
             }
-            Event::ConfirmResult => checks(&mut body).map(|checks| Self::ConfirmResult { checks }),
-            Event::MarkReleased => Some(Self::MarkReleased),
+            Event::ReportIssue => {
+                body.required("note", NOTE_2000, trimmed_between(1, 2000)).map(|note| Self::ReportIssue { note })
+            }
+            Event::ConfirmResult => Some(Self::ConfirmResult),
             Event::Cancel => {
                 optional(&mut body, "reason", MAX_1000, trimmed_between(0, 1000)).map(|reason| Self::Cancel { reason })
             }
-            Event::StartReport | Event::ReportReady | Event::ScopeReady | Event::WorkFinished => None,
+            Event::StartReport
+            | Event::ReportReady
+            | Event::ScopeReady
+            | Event::WorkFinished
+            | Event::Released
+            | Event::ReleaseFailed => None,
         };
         body.finish()?;
         Ok(command.unwrap_or_else(|| unreachable!("finish() fails when a field is invalid")))
@@ -237,25 +266,6 @@ pub fn checks(body: &mut Body) -> Option<Vec<Check>> {
     (out.len() == list.len()).then_some(out)
 }
 
-/// The contract's `PreviewFeedbackInput`: `looks_good` with an optional note,
-/// or `needs_change` with one.
-pub fn preview_feedback(bytes: &[u8], lang: Lang) -> Result<(bool, Option<String>), ApiError> {
-    const VERDICT: Text = ("looks_good 또는 needs_change여야 합니다.", "Must be looks_good or needs_change.");
-    let mut body = Body::parse(bytes, lang)?;
-    let verdict = body.required("verdict", VERDICT, |v| {
-        v.as_str().filter(|v| ["looks_good", "needs_change"].contains(v)).map(str::to_owned)
-    });
-    let needs_change = verdict.as_deref() == Some("needs_change");
-    let note = if needs_change {
-        body.required("note", NOTE_1000, trimmed_between(1, 1000)).map(Some)
-    } else {
-        optional(&mut body, "note", MAX_1000, trimmed_between(0, 1000))
-    };
-    body.finish()?;
-    let note = note.unwrap_or_else(|| unreachable!("finish() fails when a field is invalid"));
-    Ok((needs_change, note))
-}
-
 /// The contract's `RegressionUpdate`: `{ checks: [{ id, result }] }`.
 pub fn regression_update(bytes: &[u8], lang: Lang) -> Result<Vec<(String, String)>, ApiError> {
     let mut body = Body::parse(bytes, lang)?;
@@ -269,20 +279,6 @@ pub fn regression_update(bytes: &[u8], lang: Lang) -> Result<Vec<(String, String
     });
     body.finish()?;
     Ok(list.unwrap_or_else(|| unreachable!("finish() fails when a field is invalid")))
-}
-
-/// The contract's `ReleaseInput`: `{ scheduledDate?: YYYY-MM-DD, note?: ≤ 500 }`.
-pub fn release_input(bytes: &[u8], lang: Lang) -> Result<(Option<String>, Option<String>), ApiError> {
-    const DATE: Text = ("날짜 형식을 확인해 주세요. (예: 2026-11-30)", "Use a date like 2026-11-30.");
-    const NOTE: Text = ("500자 이하로 입력해 주세요.", "Use 500 characters or fewer.");
-    let mut body = Body::parse(bytes, lang)?;
-    let date = optional(&mut body, "scheduledDate", DATE, |v| v.as_str().filter(|d| is_iso_date(d)).map(str::to_owned));
-    let note = optional(&mut body, "note", NOTE, |v| v.as_str().filter(|n| utf16_len(n) <= 500).map(str::to_owned));
-    body.finish()?;
-    match (date, note) {
-        (Some(date), Some(note)) => Ok((date, note)),
-        _ => unreachable!("finish() fails when a field is invalid"),
-    }
 }
 
 /// The contract's `VerificationDraft`: `{ checks }`.
@@ -312,29 +308,39 @@ mod tests {
             parse(json!({ "event": "runWork", "instructions": " ", "checkedAssumptions": ["a1"] })),
             Ok(Command::RunWork { instructions: Some(String::new()), checked_assumptions: Some(vec!["a1".into()]) })
         );
-        assert_eq!(parse(json!({ "event": "approveMerge" })), Ok(Command::ApproveMerge));
+        assert_eq!(parse(json!({ "event": "confirmResult" })), Ok(Command::ConfirmResult));
         assert_eq!(parse(json!({ "event": "cancel" })), Ok(Command::Cancel { reason: None }));
         assert_eq!(
-            parse(
-                json!({ "event": "confirmResult", "checks": [{ "criterionId": "c1", "result": "passed", "note": " ok " }] })
-            ),
-            Ok(Command::ConfirmResult {
-                checks: vec![Check { criterion_id: "c1".into(), result: "passed".into(), note: Some(" ok ".into()) }]
+            parse(json!({
+                "event": "approveWork",
+                "checks": [{ "criterionId": "c1", "result": "passed", "note": " ok " }],
+                "note": " Try the login screen "
+            })),
+            Ok(Command::ApproveWork {
+                checks: vec![Check { criterion_id: "c1".into(), result: "passed".into(), note: Some(" ok ".into()) }],
+                note: Some("Try the login screen".into()),
             })
+        );
+        assert_eq!(
+            parse(json!({ "event": "reportIssue", "note": " It does not save " })),
+            Ok(Command::ReportIssue { note: "It does not save".into() })
         );
     }
 
     #[test]
     fn refuses_bad_payloads_and_machine_events() {
         assert_eq!(parse(json!({ "event": "workFinished" })), Err(vec!["event".into()]));
+        assert_eq!(parse(json!({ "event": "released" })), Err(vec!["event".into()]));
+        assert_eq!(parse(json!({ "event": "markReleased" })), Err(vec!["event".into()]), "the earlier flow's");
         assert_eq!(parse(json!({ "event": "nope" })), Err(vec!["event".into()]));
         assert_eq!(parse(json!({ "event": "requestInfo", "questions": [] })), Err(vec!["questions".into()]));
         assert_eq!(parse(json!({ "event": "requestInfo", "questions": [" ", "x"] })), Err(vec!["questions.0".into()]));
         assert_eq!(parse(json!({ "event": "reject", "reason": "  " })), Err(vec!["reason".into()]));
         assert_eq!(
-            parse(json!({ "event": "reportIssue", "checks": [{ "criterionId": "c1", "result": "bad" }] })),
+            parse(json!({ "event": "approveWork", "checks": [{ "criterionId": "c1", "result": "bad" }] })),
             Err(vec!["checks.0.result".into()])
         );
+        assert_eq!(parse(json!({ "event": "reportIssue", "note": " " })), Err(vec!["note".into()]));
     }
 
     #[test]

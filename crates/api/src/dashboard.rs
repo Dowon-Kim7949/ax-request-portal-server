@@ -38,7 +38,6 @@ struct Item {
     /// The business date it went live, and when.
     released: Option<String>,
     released_s: Option<f64>,
-    scheduled: Option<String>,
     desired: Option<String>,
 }
 
@@ -49,7 +48,6 @@ async fn rows(db: &PgPool, time_zone: &str) -> Result<Vec<Item>, sqlx::Error> {
                 extract(epoch from r.created_at)::float8 as created_s,
                 to_char(((r.details->'release'->>'releasedAt')::timestamptz at time zone $1)::date, 'YYYY-MM-DD') as released,
                 extract(epoch from (r.details->'release'->>'releasedAt')::timestamptz)::float8 as released_s,
-                nullif(r.details->'release'->>'scheduledDate', '') as scheduled,
                 to_char(r.desired_date, 'YYYY-MM-DD') as desired
            from requests r
           order by r.id",
@@ -71,7 +69,6 @@ async fn rows(db: &PgPool, time_zone: &str) -> Result<Vec<Item>, sqlx::Error> {
                 created_s: row.try_get("created_s")?,
                 released: row.try_get("released")?,
                 released_s: row.try_get("released_s")?,
-                scheduled: row.try_get("scheduled")?,
                 desired: row.try_get("desired")?,
             })
         })
@@ -88,21 +85,16 @@ fn bad_query(lang: Lang, path: &str) -> ApiError {
     ApiError::bad_query(lang, vec![Issue { path: path.into(), message: message.into() }])
 }
 
-/// Late: not closed, and its release date or (before the release is planned)
-/// its wanted-by date is before today.
+/// Late: not closed, not going live right now, and its wanted-by date is
+/// before today.
 fn is_delayed(r: &Item, today: &str) -> bool {
-    if r.status.is_terminal() {
-        return false;
-    }
-    if r.scheduled.as_deref().is_some_and(|d| d < today) {
-        return true;
-    }
-    r.desired.as_deref().is_some_and(|d| d < today) && r.status != Status::ReleaseScheduled
+    !r.status.is_terminal() && r.status != Status::Releasing && r.desired.as_deref().is_some_and(|d| d < today)
 }
 
 /// `GET /dashboard/summary?month=YYYY-MM` (`dashboard:view`). `month` (this
 /// month by default) picks what was filed, released and spent; open work,
-/// delays, the week's releases and what needs attention are as of today.
+/// delays, what is wanted within the week and what needs attention are as of
+/// today.
 pub async fn summary(
     State(state): State<AppState>,
     lang: Lang,
@@ -154,19 +146,19 @@ pub async fn summary(
         })
         .collect();
 
-    // This week's planned releases, by day and project, in date order.
-    let mut upcoming: Vec<(String, Uuid, Vec<i64>)> = Vec::new();
-    for r in &all {
-        let Some(date) = r.scheduled.as_deref() else { continue };
-        if r.status != Status::ReleaseScheduled || date < today.as_str() || date > week_end.as_str() {
+    // Open requests wanted within the week, by day and project, in date order.
+    let mut due: Vec<(String, Uuid, Vec<i64>)> = Vec::new();
+    for r in &open {
+        let Some(date) = r.desired.as_deref() else { continue };
+        if date < today.as_str() || date > week_end.as_str() {
             continue;
         }
-        match upcoming.iter_mut().find(|(d, p, _)| d == date && *p == r.project_id) {
+        match due.iter_mut().find(|(d, p, _)| d == date && *p == r.project_id) {
             Some((_, _, ids)) => ids.push(r.id),
-            None => upcoming.push((date.to_owned(), r.project_id, vec![r.id])),
+            None => due.push((date.to_owned(), r.project_id, vec![r.id])),
         }
     }
-    upcoming.sort_by(|a, b| a.0.cmp(&b.0));
+    due.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut out = Map::new();
     out.insert("month".into(), json!(month));
@@ -189,10 +181,9 @@ pub async fn summary(
     out.insert("aiAlertThresholdPct".into(), json!(limits.alert_threshold_pct));
     out.insert("byProject".into(), Value::Array(by_project));
     out.insert(
-        "upcomingReleases".into(),
+        "dueSoon".into(),
         Value::Array(
-            upcoming
-                .into_iter()
+            due.into_iter()
                 .map(|(date, project, ids)| json!({ "date": date, "projectId": project, "requestIds": ids }))
                 .collect(),
         ),
@@ -208,8 +199,8 @@ pub async fn summary(
 }
 
 /// `GET /releases?from&to` (`schedule:view`): the company-wide schedule, by
-/// day and project. A request sits on the day it went live, or else its
-/// planned day; cancelled and rejected ones are left out. Each says whether
+/// day and project. A request that went live sits on that day; an open one
+/// on the day it is wanted by. Cancelled and rejected ones are left out. Each says whether
 /// this person may open it (`canOpen`), by the same rule as `getRequest`.
 pub async fn releases(
     State(state): State<AppState>,
@@ -246,7 +237,8 @@ pub async fn releases(
         if matches!(r.status, Status::Cancelled | Status::Rejected) {
             continue;
         }
-        let Some(date) = r.released.clone().or_else(|| r.scheduled.clone()) else { continue };
+        let wanted = if r.status == Status::Done { None } else { r.desired.clone() };
+        let Some(date) = r.released.clone().or(wanted) else { continue };
         if from.is_some_and(|f| date < *f) || to.is_some_and(|t| date > *t) {
             continue;
         }

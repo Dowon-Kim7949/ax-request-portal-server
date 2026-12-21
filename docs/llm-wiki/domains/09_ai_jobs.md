@@ -6,7 +6,7 @@ tags:
 status: verified
 doc_type: domain
 project: ax-request-portal-server
-last_updated: 2026-12-11
+last_updated: 2026-12-21
 author: cli-generated
 last_edited_by: claude-code
 wiki_block_version: v1
@@ -53,8 +53,8 @@ related:
   - docs/llm-wiki/domains/11_runner.md
 visibility: public
 contains_sensitive_info: false
-reviewed_at: 2026-12-11
 reviewed_by: Kim Dowon
+reviewed_at: 2026-12-21
 ---
 
 # AI Jobs
@@ -75,8 +75,8 @@ The queue of AI work on requests, the in-process worker, the providers that do t
 
 ## Applying results
 
-- `apply_report` increments the report `revision`, stamps `generatedAt`, and emits `scopeReady` (request → `scope_check`) only when `AX_SCOPE_CHECK` is on, the verdict is feasible or conditional and a scope proposal exists; otherwise `reportReady` (→ `review`).
-- `apply_work` sets `work.phase = finished`, outcome, summary, cost (`costKrw`: the whole run, every attempt's work calls booked since `work.startedAt`, from `usage::spent_since`), merge request, tests, wiki changes, preview, and the regression list when non-empty; emits `workFinished` (→ `code_review`).
+- `apply_report` increments the report `revision`, stamps `generatedAt`, and emits `scopeReady` (request → `scope_check`) only when `AX_SCOPE_CHECK` is on (off by default), the verdict is feasible or conditional and a scope proposal exists; otherwise `reportReady` (→ `review`).
+- `apply_work` sets `work.phase = finished`, outcome, summary, cost (`costKrw`: the whole run, every attempt's work calls booked since `work.startedAt`, from `usage::spent_since`), merge request (with its `headSha`), tests, wiki changes, the preview (the provider's, else the project's `repository.previewUrl` for the pull request), and the regression list when non-empty; resets the test checklist to pending (`untested`); emits `workFinished` (→ `code_review`).
 - The timeline records these events with actor `ai`. Spending (successful or not) is booked to `started_by`: the person who last moved the request into that status, else the requester ([AI Settings and Budget](10_ai_settings_budget.md)).
 - `work` runs with the agent snapshotted on the request when work started; reports resolve the current selection for the project.
 
@@ -94,7 +94,7 @@ Used for runner answers, so a model cannot claim more than its evidence:
 - `wikiTrust` from the cited wiki pages' review state (decided by the runner from the files, not by the model; the wiki's navigation pages such as the index and project profile are not cited, see [Runner](11_runner.md)): all verified → high, at least half → medium, else (or none) → low.
 - Verdict: `non_code` → `out_of_scope`; no wiki evidence → `undetermined` (plan and scope cleared); a claimed `feasible` stays feasible only with no open questions, trust above low and no rule conflict, otherwise `conditional`.
 - Limits: `WIKI_DOCS_MAX` 10, code files 20, plan 10, scope items 5, questions 3 with 2–4 options; scope ids (`q1`, `q1o1`) are assigned by the server.
-- Work: unknown outcome → `error`; a merge request is kept only with a positive number and an http(s) URL; tests only when all four counts are present (passed clamped to total); `wikiChanges.pendingReview` is always true; regression checks are created only with a merge request, one per screen to recheck.
+- Work: unknown outcome → `error`; a merge request is kept only with a positive number and an http(s) URL, and its `headSha` only when it is a lowercase hex commit id; tests only when all four counts are present (passed clamped to total); `wikiChanges.pendingReview` is always true; regression checks are created only with a merge request, one per screen to recheck.
 
 ## Evidence
 

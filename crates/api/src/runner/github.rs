@@ -1,7 +1,8 @@
 //! The GitHub calls a work run needs: its pull request, opened once and
 //! reused by later runs on the same branch, or only looked up when a run
 //! changed nothing. The token may push and open pull requests; nothing here
-//! merges, and the token should not be able to.
+//! merges, and the token should not be able to: the portal's server merges,
+//! with its own token, once the requester confirms (`releases`).
 
 use serde_json::{Value, json};
 
@@ -78,15 +79,25 @@ impl GitHub<'_> {
         Ok(open.as_array().and_then(|list| list.first()).and_then(|pr| pr["number"].as_u64()))
     }
 
+    /// The pull request as the contract's `MergeRequestInfo`, with the commit
+    /// at its head: the developer's approval names it, and the merge goes
+    /// through only while the head is still it.
     async fn info(&self, repo: &Repo, number: u64) -> Result<Value, RunError> {
         let pr = self.call(self.http.get(format!("{}/{number}", pulls(self.api, repo)))).await?;
-        Ok(json!({
+        let mut info = json!({
             "number": number,
             "url": pr["html_url"],
             "filesChanged": pr["changed_files"].as_u64().unwrap_or(0),
             "additions": pr["additions"].as_u64().unwrap_or(0),
             "deletions": pr["deletions"].as_u64().unwrap_or(0),
-        }))
+        });
+        let sha = pr["head"]["sha"].as_str().filter(|s| {
+            (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+        if let Some(sha) = sha {
+            info["headSha"] = json!(sha);
+        }
+        Ok(info)
     }
 }
 

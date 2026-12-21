@@ -5,7 +5,8 @@
 //! does not exist or the person may not open it), whose step it is (`403
 //! notYourStep`, before anything about the status), the status (`409
 //! invalid_transition`), the guards (`409 guard_failed`). The change, its
-//! timeline entry and its notifications are one transaction.
+//! timeline entry, the job it needs (the AI's, or the merge once the
+//! requester confirms) and its notifications are one transaction.
 
 use std::collections::HashMap;
 
@@ -18,13 +19,14 @@ use uuid::Uuid;
 use super::commands::{Check, Command};
 use super::errors;
 use super::handlers::{parse_id, present};
-use super::lifecycle::{Event, Guard, Party, SCOPE_REVISIONS_MAX, Status};
+use super::lifecycle::{Event, Guard, Party, SCOPE_REVISIONS_MAX, SELF_CONFIRM, Status};
 use super::store::{self, Actor, StoredRequest, field};
 use crate::ai::{self, settings, usage};
 use crate::auth::CurrentUser;
 use crate::error::ApiError;
 use crate::lang::Lang;
 use crate::notifications;
+use crate::releases;
 use crate::roles::{Permission, Role};
 use crate::state::AppState;
 use crate::users::User;
@@ -95,10 +97,23 @@ pub async fn transition(
     )
     .await
     .map_err(ApiError::db(lang))?;
+    // A developer approving their own request has nobody else to ask: the
+    // approval confirms it too, as its own timeline entry.
+    let mut last = event;
+    if event == SELF_CONFIRM.0 && request.requester_id == user.id {
+        let (from, then) = (request.status, SELF_CONFIRM.1);
+        request.status = then.rule().to;
+        store::add_event(&mut tx, id, Actor::User(user.id), then.as_str(), Some(from), Some(request.status), None)
+            .await
+            .map_err(ApiError::db(lang))?;
+        last = then;
+    }
     request.save(&mut tx).await.map_err(ApiError::db(lang))?;
     // Back to `reporting` (an answer, a scope rewrite) or on to `in_progress`: the AI's turn.
     ai::jobs::enqueue_for(&mut tx, id, request.status, lang).await.map_err(ApiError::db(lang))?;
-    notifications::notify_status(&mut tx, &request, &owners, event.as_str(), Some(user.id))
+    // Confirmed: this server merges the merge request.
+    releases::enqueue_for(&mut tx, id, request.status, lang).await.map_err(ApiError::db(lang))?;
+    notifications::notify_status(&mut tx, &request, &owners, last.as_str(), Some(user.id))
         .await
         .map_err(ApiError::db(lang))?;
     tx.commit().await.map_err(ApiError::db(lang))?;
@@ -155,17 +170,12 @@ fn criteria_ids(request: &StoredRequest) -> Vec<String> {
 fn check_guards(request: &StoredRequest, command: &Command) -> Result<(), Guard> {
     let d = &request.details;
     match command {
-        Command::ConfirmResult { checks } | Command::ReportIssue { checks, .. } => {
+        Command::ApproveWork { checks, .. } => {
             // The last check of a criterion counts; an unchecked one is pending.
             let by_id: HashMap<&str, &str> =
                 checks.iter().map(|c| (c.criterion_id.as_str(), c.result.as_str())).collect();
-            let results: Vec<&str> =
-                criteria_ids(request).iter().map(|id| by_id.get(id.as_str()).copied().unwrap_or("pending")).collect();
-            if matches!(command, Command::ConfirmResult { .. }) && results.iter().any(|r| *r != "passed") {
+            if criteria_ids(request).iter().any(|id| by_id.get(id.as_str()).copied() != Some("passed")) {
                 return Err(Guard::CriteriaAllPassed);
-            }
-            if matches!(command, Command::ReportIssue { .. }) && !results.contains(&"failed") {
-                return Err(Guard::CriteriaOneFailed);
             }
         }
         Command::ApproveScope { choices, .. } if !unanswered_scope_questions(request, choices).is_empty() => {
@@ -186,9 +196,6 @@ fn check_guards(request: &StoredRequest, command: &Command) -> Result<(), Guard>
                 return Err(Guard::AssumptionsUnchecked);
             }
         }
-        Command::MarkReleased if field(d, "release")["scheduledDate"].as_str().is_none_or(str::is_empty) => {
-            return Err(Guard::ReleaseUnscheduled);
-        }
         _ => {}
     }
     Ok(())
@@ -208,6 +215,11 @@ fn unanswered_scope_questions(request: &StoredRequest, choices: &[(String, Strin
         })
         .filter_map(|q| q["id"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// Every criterion pending: a new build is tested again from the start.
+pub fn untested(request: &StoredRequest) -> Value {
+    Value::Array(criteria_ids(request).iter().map(|id| json!({ "criterionId": id, "result": "pending" })).collect())
 }
 
 /// The criteria's results in their order: a check sent for each, or pending.
@@ -231,12 +243,7 @@ fn apply(request: &mut StoredRequest, command: &Command, user: Uuid, at: &str) {
     let from = request.status;
     request.status = command.event().rule().to;
     let verification = match command {
-        Command::ReportIssue { checks, .. } | Command::ConfirmResult { checks } => {
-            Some(normalize_checks(request, checks))
-        }
-        Command::ApproveMerge => Some(Value::Array(
-            criteria_ids(request).iter().map(|id| json!({ "criterionId": id, "result": "pending" })).collect(),
-        )),
+        Command::ApproveWork { checks, .. } => Some(normalize_checks(request, checks)),
         _ => None,
     };
     let id = request.id;
@@ -296,16 +303,17 @@ fn apply(request: &mut StoredRequest, command: &Command, user: Uuid, at: &str) {
             let work = new_work(d, id, at, Some(note.as_str()), checked);
             d.insert("work".into(), work);
         }
-        Command::ConfirmResult { .. } => {
-            let release = d.get("release").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
+        Command::ApproveWork { .. } => {
+            // The approval is of this commit: the merge goes through only
+            // while the merge request's head is still it.
+            let release = match field(d, "work")["mergeRequest"]["headSha"].as_str() {
+                Some(sha) => json!({ "approvedSha": sha }),
+                None => json!({}),
+            };
             d.insert("release".into(), release);
         }
-        Command::MarkReleased => {
-            let mut release = d.get("release").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
-            release["releasedAt"] = json!(at);
-            d.insert("release".into(), release);
+        Command::ReviseScope { .. } | Command::ReportIssue { .. } | Command::ConfirmResult | Command::Cancel { .. } => {
         }
-        Command::ReviseScope { .. } | Command::ApproveMerge | Command::ReportIssue { .. } | Command::Cancel { .. } => {}
     }
 }
 
