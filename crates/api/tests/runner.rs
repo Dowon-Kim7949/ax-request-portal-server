@@ -1,8 +1,8 @@
 //! The runner end to end: the API on a real port, a local bare repository
 //! standing in for GitHub's git, a fake GitHub REST API, and a fake `claude`
 //! that answers like Claude Code. A report backed by the wiki, the scope
-//! check, a work run that pushes a branch and opens a pull request, and a
-//! revision that continues both.
+//! check, a work run that pushes a branch, opens a pull request and waits for
+//! its CI, and a revision that continues both.
 #![cfg(unix)]
 
 mod common;
@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
@@ -44,16 +45,32 @@ async fn api(pool: &PgPool, token: Option<&str>) -> String {
 
 type Created = Arc<Mutex<Vec<Value>>>;
 
-/// GitHub's pull request API for `acme/portal`, remembering what was created.
-async fn github() -> (String, Created) {
-    let created: Created = Arc::default();
-    let list = |State(c): State<Created>| async move {
-        let open: Vec<Value> = c.lock().unwrap().iter().map(|p| json!({ "number": p["number"] })).collect();
+/// A fake GitHub: what it was asked to create, and the CI it reports.
+#[derive(Clone, Default)]
+struct Fake {
+    created: Created,
+    /// `{ check_runs, statuses }` on every commit; none until a test sets it.
+    ci: Arc<Mutex<Value>>,
+    /// The commits whose CI was asked about.
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Fake {
+    fn set_ci(&self, check_runs: Value, statuses: Value) {
+        *self.ci.lock().unwrap() = json!({ "check_runs": check_runs, "statuses": statuses });
+    }
+}
+
+/// GitHub's pull request and CI APIs for `acme/portal`.
+async fn github() -> (String, Fake) {
+    let fake = Fake::default();
+    let list = |State(f): State<Fake>| async move {
+        let open: Vec<Value> = f.created.lock().unwrap().iter().map(|p| json!({ "number": p["number"] })).collect();
         Json(json!(open))
     };
-    let create = |State(c): State<Created>, Json(mut body): Json<Value>| async move {
+    let create = |State(f): State<Fake>, Json(mut body): Json<Value>| async move {
         body["number"] = json!(12);
-        c.lock().unwrap().push(body);
+        f.created.lock().unwrap().push(body);
         (StatusCode::CREATED, Json(json!({ "number": 12 })))
     };
     let one = |UrlPath(n): UrlPath<u64>| async move {
@@ -61,11 +78,26 @@ async fn github() -> (String, Created) {
             json!({ "number": n, "html_url": format!("https://github.com/acme/portal/pull/{n}"), "changed_files": 2, "additions": 3, "deletions": 0, "head": { "sha": "abc1234def" } }),
         )
     };
+    let runs = |State(f): State<Fake>, UrlPath(sha): UrlPath<String>| async move {
+        f.asked.lock().unwrap().push(sha);
+        let runs = f.ci.lock().unwrap()["check_runs"].as_array().cloned().unwrap_or_default();
+        Json(json!({ "total_count": runs.len(), "check_runs": runs }))
+    };
+    let status = |State(f): State<Fake>| async move {
+        let statuses = f.ci.lock().unwrap()["statuses"].as_array().cloned().unwrap_or_default();
+        Json(json!({ "state": "pending", "total_count": statuses.len(), "statuses": statuses }))
+    };
     let app = Router::new()
         .route("/repos/acme/portal/pulls", get(list).post(create))
         .route("/repos/acme/portal/pulls/{n}", get(one))
-        .with_state(Arc::clone(&created));
-    (serve(app).await, created)
+        .route("/repos/acme/portal/commits/{sha}/check-runs", get(runs))
+        .route("/repos/acme/portal/commits/{sha}/status", get(status))
+        .with_state(fake.clone());
+    (serve(app).await, fake)
+}
+
+fn run(name: &str, conclusion: &str) -> Value {
+    json!({ "name": name, "status": "completed", "conclusion": conclusion })
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -174,6 +206,8 @@ fn runner(server: &str, github: &str, root: &Path, bare: &Path, claude: &Path, p
     config.github_api = github.to_owned();
     config.workdir = root.join("work");
     config.claude = claude.display().to_string();
+    // CI is asked often and given little time to appear.
+    (config.ci_every, config.ci_grace) = (Duration::from_millis(10), Duration::from_millis(50));
     config.git_config = vec![
         (format!("url.file://{}.insteadOf", bare.display()), "https://github.com/acme/portal".to_owned()),
         ("protocol.file.allow".to_owned(), "always".to_owned()),
@@ -232,7 +266,8 @@ async fn a_runner_reports_with_evidence_then_opens_a_pull_request(pool: PgPool) 
     let root = tempdir();
     let (dev, requester) = filed(&pool).await;
     let server = api(&pool, Some(TOKEN)).await;
-    let (github, created) = github().await;
+    let (github, fake) = github().await;
+    let created = fake.created.clone();
     let bare = remote(&root);
     let claude = fake_claude(&root);
     let runner = runner(&server, &github, &root, &bare, &claude, None);
@@ -263,11 +298,15 @@ async fn a_runner_reports_with_evidence_then_opens_a_pull_request(pool: PgPool) 
     act(&pool, &requester, json!({ "event": "approveScope", "choices": [{ "questionId": "q1", "optionId": "q1o1" }] }))
         .await;
     act(&pool, &dev, json!({ "event": "runWork", "checkedAssumptions": ["a1"] })).await;
+    // The repository's CI: a build check run, and a preview deployment
+    // reporting as a commit status.
+    fake.set_ci(json!([run("build", "success")]), json!([{ "context": "preview", "state": "success" }]));
     assert_eq!(runner.run_once().await, Ok(true));
     let shown = request(&pool, &dev).await;
     assert_eq!(shown["status"], "code_review");
     let work = &shown["work"];
     assert_eq!((&work["outcome"], &work["phase"]), (&json!("success"), &json!("finished")));
+    assert_eq!(work["summary"], "CI: all 2 checks passed. Added a title filter.", "handed over once CI passed");
     assert_eq!(
         work["mergeRequest"],
         json!({ "number": 12, "url": "https://github.com/acme/portal/pull/12", "filesChanged": 2, "additions": 3, "deletions": 0, "headSha": "abc1234def" }),
@@ -294,6 +333,8 @@ async fn a_runner_reports_with_evidence_then_opens_a_pull_request(pool: PgPool) 
     let bare_dir = bare.parent().unwrap();
     let gd = format!("--git-dir={}", bare.display());
     assert_eq!(git(bare_dir, &[&gd, "log", "-1", "--format=%s", "ax/request-1"]), "[AX #1] Search notices (run 1)");
+    let pushed = git(bare_dir, &[&gd, "rev-parse", "ax/request-1"]);
+    assert_eq!(fake.asked.lock().unwrap().last(), Some(&pushed), "the CI on the commit the run pushed");
     let page = git(bare_dir, &[&gd, "show", "ax/request-1:docs/llm-wiki/notices.md"]);
     assert!(page.contains("status: needs_review"), "the AI never leaves its own wiki edit verified: {page}");
     assert_eq!(git(bare_dir, &[&gd, "rev-list", "--count", "main"]), "1", "nothing reaches main");
@@ -302,10 +343,16 @@ async fn a_runner_reports_with_evidence_then_opens_a_pull_request(pool: PgPool) 
     let edit = &log[log.find("edit sk-test-work").unwrap()..];
     assert!(edit.contains("Title only") && !edit.contains("q1o1"), "the requester's answer, in words: {edit}");
 
-    // A revision continues the branch and the pull request.
+    // A revision continues the branch and the pull request. Its preview
+    // fails to deploy, so the run fails.
     act(&pool, &dev, json!({ "event": "requestRevision", "note": "Also trim spaces" })).await;
+    fake.set_ci(json!([run("build", "success")]), json!([{ "context": "preview", "state": "failure" }]));
     assert_eq!(runner.run_once().await, Ok(true));
-    assert_eq!(request(&pool, &dev).await["status"], "code_review");
+    let shown = request(&pool, &dev).await;
+    assert_eq!((&shown["status"], &shown["work"]["outcome"]), (&json!("code_review"), &json!("tests_failed")));
+    assert_eq!(shown["work"]["summary"], "CI failed: preview. Added a title filter.");
+    let pushed = git(bare_dir, &[&gd, "rev-parse", "ax/request-1"]);
+    assert_eq!(fake.asked.lock().unwrap().last(), Some(&pushed));
     assert_eq!(created.lock().unwrap().len(), 1, "the open pull request is reused");
     assert_eq!(git(bare_dir, &[&gd, "rev-list", "--count", "main..ax/request-1"]), "2");
     assert!(std::fs::read_to_string(root.join("claude.log")).unwrap().contains("Also trim spaces"));
@@ -313,6 +360,7 @@ async fn a_runner_reports_with_evidence_then_opens_a_pull_request(pool: PgPool) 
     // A run that only checks the pull request changes nothing; its tests pass,
     // so it succeeds, and the request keeps the pull request's link.
     act(&pool, &dev, json!({ "event": "requestRevision", "note": "Only check it" })).await;
+    fake.set_ci(json!([run("build", "success"), run("e2e", "skipped")]), json!([]));
     assert_eq!(runner.run_once().await, Ok(true));
     let shown = request(&pool, &dev).await;
     let work = &shown["work"];
@@ -320,7 +368,10 @@ async fn a_runner_reports_with_evidence_then_opens_a_pull_request(pool: PgPool) 
         (&shown["status"], &work["outcome"], &work["attempt"]),
         (&json!("code_review"), &json!("success"), &json!(3))
     );
-    assert!(work["summary"].as_str().unwrap().starts_with("No file needed changing"), "{work}");
+    let summary = work["summary"].as_str().unwrap();
+    assert!(summary.starts_with("No file needed changing"), "{work}");
+    assert!(summary.contains("as it is. CI: all 2 checks passed. Added"), "{summary}");
+    assert_eq!(fake.asked.lock().unwrap().last().map(String::as_str), Some("abc1234def"), "on the pull request's head");
     assert_eq!(work["mergeRequest"]["number"], 12, "the link to the pull request stays");
     assert_eq!(created.lock().unwrap().len(), 1, "none opened");
     assert_eq!(git(bare_dir, &[&gd, "rev-list", "--count", "main..ax/request-1"]), "2", "nothing pushed");
@@ -335,7 +386,8 @@ async fn a_project_branch_is_read_worked_from_and_receives_the_pull_request(pool
     let root = tempdir();
     let (dev, requester) = filed_on(&pool, Some("dev")).await;
     let server = api(&pool, Some(TOKEN)).await;
-    let (github, created) = github().await;
+    let (github, fake) = github().await;
+    let created = fake.created.clone();
     let bare = remote(&root);
     let claude = fake_claude(&root);
     let runner = runner(&server, &github, &root, &bare, &claude, None);
@@ -364,7 +416,8 @@ async fn a_token_that_cannot_push_ends_the_work_before_the_agent_runs(pool: PgPo
     let root = tempdir();
     let (dev, requester) = filed(&pool).await;
     let server = api(&pool, Some(TOKEN)).await;
-    let (github, created) = github().await;
+    let (github, fake) = github().await;
+    let created = fake.created.clone();
     let bare = remote(&root);
     let claude = fake_claude(&root);
     let refusing = refusing_git().await;

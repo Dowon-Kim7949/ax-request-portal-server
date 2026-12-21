@@ -2,8 +2,8 @@
 title: Security
 tags:
   - llm-wiki
-  - verified
-status: verified
+  - needs-review
+status: needs_review
 doc_type: security
 project: ax-request-portal-server
 last_updated: 2026-12-21
@@ -31,8 +31,6 @@ related:
   - docs/llm-wiki/OPERATIONS.md
 visibility: public
 contains_sensitive_info: false
-reviewed_by: Kim Dowon
-reviewed_at: 2026-12-21
 ---
 
 # Security
@@ -51,7 +49,7 @@ reviewed_at: 2026-12-21
 
 ## Secrets
 
-- Provider keys, the runner token and the GitHub tokens come **only** from the environment (`deploy/.env`, git-ignored and Docker-ignored). The API never accepts or returns a key; it shows only "connected" and the last four characters. `Secret` values print as `Secret(…)` in logs. There are two GitHub tokens: the runner's (`AX_GITHUB_TOKEN`, pushes and opens pull requests) and the server's (`AX_GITHUB_READ_TOKEN`, Contents read, to list a repository's branches). The web server never holds the token that can push, and it reads only GitHub's API host (`AX_GITHUB_API`), never the URL a person typed: the URL gives only `owner/name`.
+- Provider keys, the runner token and the GitHub tokens come **only** from the environment (`deploy/.env`, git-ignored and Docker-ignored). The API never accepts or returns a key; it shows only "connected" and the last four characters. `Secret` values print as `Secret(…)` in logs. There are three GitHub tokens: the runner's (`AX_GITHUB_TOKEN`, pushes, opens pull requests and reads their CI) and two of the server's (`AX_GITHUB_READ_TOKEN`, Contents read, to list a repository's branches; `AX_GITHUB_MERGE_TOKEN`, to merge a confirmed request's pull request). The web server never holds the runner's token, and it reads only GitHub's API host (`AX_GITHUB_API`), never the URL a person typed: the URL gives only `owner/name`.
 - The attachment link key is generated on first start and kept in `server_secrets`; nothing to configure.
 - The repository is public: no internal hosts, organisation or customer names, real data, keys or passwords. CI runs gitleaks over the whole history.
 
@@ -63,7 +61,7 @@ Uploads are not type-checked; serving is: only `INLINE_TYPES` (images and PDF) o
 
 - The AI cannot send a person's lifecycle event, so it cannot approve scope, the work or a result ([Lifecycle](domains/05_lifecycle.md#human-checkpoints)). It cannot merge either: the runner's token should not be able to, and the only merge call is the server's (`releases`), made after the requester's confirmation with its own token (`AX_GITHUB_MERGE_TOKEN`) and naming the commit the developer approved, so GitHub refuses anything pushed since. Branch protection on the project's branch should require the CI checks, so a failing build is not merged either.
 - Runner calls need `AX_RUNNER_TOKEN` (compared as digests) and a live claim; without the token the routes do not exist (`404`).
-- Report runs are read-only (`dontAsk`, editing and shell tools disallowed). Work runs may edit and run commands inside the clone (`bypassPermissions`, web tools disallowed) but receive no git credentials: the runner injects them per git command and masks them in errors. Before the agent runs, a dry-run push checks that the token may push; a refused token fails the job without retry. There is no merge call; the GitHub token should hold only Contents and Pull requests write, with the default branch protected. Wiki pages the agent changes go back to `needs_review` ([Runner](domains/11_runner.md)).
+- Report runs are read-only (`dontAsk`, editing and shell tools disallowed). Work runs may edit and run commands inside the clone (`bypassPermissions`, web tools disallowed) but receive no git credentials: the runner injects them per git command and masks them in errors. Before the agent runs, a dry-run push checks that the token may push; a refused token fails the job without retry. There is no merge call; the GitHub token should hold only Contents and Pull requests write, and Checks and Commit statuses read (to wait for the pull request's CI), with the project's branch protected. Wiki pages the agent changes go back to `needs_review` ([Runner](domains/11_runner.md)).
 - Whoever holds the runner token is trusted: the server accepts the runner's evidence (which wiki pages are verified) as given.
 
 ## Evidence
