@@ -2,8 +2,8 @@
 title: Domain Overview
 tags:
   - llm-wiki
-  - needs-review
-status: needs_review
+  - verified
+status: verified
 doc_type: domain_overview
 project: ax-request-portal-server
 last_updated: 2026-12-21
@@ -22,6 +22,8 @@ related:
   - docs/llm-wiki/domains/05_lifecycle.md
 visibility: public
 contains_sensitive_info: false
+reviewed_by: Kim Dowon
+reviewed_at: 2026-12-21
 ---
 
 # Domain Overview
